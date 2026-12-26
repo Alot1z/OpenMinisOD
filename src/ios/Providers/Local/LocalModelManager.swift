@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -75,6 +76,48 @@ final class LocalModelManager: NSObject, ObservableObject, URLSessionDownloadDel
         guard descriptor.engine == .llamaCpp, installedIDs.contains(descriptor.id) else { return nil }
         let url = fileURL(for: descriptor)
         return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    // MARK: - Checksum
+
+    /// SHA-256 of a file, read in chunks so multi-GB models stay out of memory.
+    static func sha256Hex(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Return the installed file only after its SHA-256 matches the descriptor.
+    /// A mismatch deletes the file and throws with both hashes.
+    func verifiedInstalledURL(for descriptor: LocalModelDescriptor) throws -> URL {
+        guard let expected = descriptor.sha256, !expected.isEmpty else {
+            throw LocalProviderError.modelChecksumMismatch(
+                descriptor.displayName, "(no pinned SHA-256)", "(not computed)"
+            )
+        }
+        guard let url = installedURL(for: descriptor) else {
+            throw LocalProviderError.modelNotDownloaded(descriptor.displayName)
+        }
+        let actual: String
+        do {
+            actual = try Self.sha256Hex(of: url)
+        } catch {
+            throw LocalProviderError.modelChecksumMismatch(
+                descriptor.displayName, expected, "unreadable: \(error.localizedDescription)"
+            )
+        }
+        guard actual.lowercased() == expected.lowercased() else {
+            try? fileManager.removeItem(at: url)
+            DispatchQueue.main.async { self.refreshInstalled() }
+            throw LocalProviderError.modelChecksumMismatch(descriptor.displayName, expected, actual)
+        }
+        return url
     }
 
     func isDownloading(_ descriptor: LocalModelDescriptor) -> Bool {
@@ -169,7 +212,20 @@ final class LocalModelManager: NSObject, ObservableObject, URLSessionDownloadDel
             return
         }
 
+        guard let expected = descriptor.sha256, !expected.isEmpty else {
+            try? fileManager.removeItem(at: location)
+            errors[taskId] = "This model has no pinned SHA-256; refusing to install it."
+            return
+        }
         do {
+            let actual = try Self.sha256Hex(of: location)
+            guard actual.lowercased() == expected.lowercased() else {
+                try? fileManager.removeItem(at: location)
+                errors[taskId] = LocalProviderError.modelChecksumMismatch(
+                    descriptor.displayName, expected, actual
+                ).localizedDescription
+                return
+            }
             try fileManager.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
             let destination = fileURL(for: descriptor)
             if fileManager.fileExists(atPath: destination.path) {

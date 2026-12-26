@@ -23,6 +23,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAME_VERSION="3.100"
 LAME_TARBALL="lame-${LAME_VERSION}.tar.gz"
+LAME_SHA256="ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
 LAME_SRC_DIR="$SCRIPT_DIR/lame-${LAME_VERSION}"
 LAME_BUILD_DIR="$SCRIPT_DIR/lame-build"
 
@@ -74,6 +75,11 @@ if [ ! -d "$LAME_SRC_DIR" ]; then
     if [ ! -f "$LAME_TARBALL" ]; then
         curl -L -o "$LAME_TARBALL" \
             "https://sourceforge.net/projects/lame/files/lame/${LAME_VERSION}/${LAME_TARBALL}/download"
+    fi
+    ACTUAL_SHA256="$(shasum -a 256 "$LAME_TARBALL" | awk '{print $1}')"
+    if [ "$ACTUAL_SHA256" != "$LAME_SHA256" ]; then
+        rm -f "$LAME_TARBALL"
+        log_error "SHA-256 mismatch for $LAME_TARBALL: expected $LAME_SHA256, got $ACTUAL_SHA256"
     fi
     tar xzf "$LAME_TARBALL"
     rm -f "$LAME_TARBALL"

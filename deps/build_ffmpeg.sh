@@ -152,6 +152,7 @@ fetch_ffmpeg_source() {
     local version="6.1.2"
     local tarball="ffmpeg-${version}.tar.xz"
     local url="https://ffmpeg.org/releases/${tarball}"
+    local sha256="3b624649725ecdc565c903ca6643d41f33bd49239922e45c9b1442c63dca4e38"
     local tmp
     tmp="$(mktemp -d)"
 
@@ -159,6 +160,12 @@ fetch_ffmpeg_source() {
     if ! curl -fL# "$url" -o "$tmp/$tarball"; then
         rm -rf "$tmp"
         log_error "Failed to download $url — check your network, or place the source at $FFMPEG_DIR manually."
+    fi
+
+    ACTUAL_SHA256="$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')"
+    if [ "$ACTUAL_SHA256" != "$sha256" ]; then
+        rm -rf "$tmp"
+        log_error "SHA-256 mismatch for $tarball: expected $sha256, got $ACTUAL_SHA256"
     fi
 
     log_info "Extracting..."

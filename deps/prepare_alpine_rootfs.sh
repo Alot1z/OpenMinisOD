@@ -31,6 +31,8 @@ ALPINE_VERSION="${1:-3.21}"
 ALPINE_MINOR="0"
 ALPINE_ARCH="aarch64"  # ARM64 for iSH-ARM64 emulation
 ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
+# SHA-256 of alpine-minirootfs-3.21.0-aarch64.tar.gz (pinned release).
+ALPINE_SHA256="f31202c4070c4ef7de9e157e1bd01cb4da3a2150035d74ea5372c5e86f1efac1"
 
 # Colors
 RED='\033[0;31m'
@@ -111,6 +113,12 @@ download_alpine() {
         if [ ! -f "$ROOTFS_PATH" ]; then
             log_error "Failed to download rootfs"
         fi
+    fi
+
+    ACTUAL_SHA256="$(shasum -a 256 "$ROOTFS_PATH" | awk '{print $1}')"
+    if [ "$ACTUAL_SHA256" != "$ALPINE_SHA256" ]; then
+        rm -f "$ROOTFS_PATH"
+        log_error "SHA-256 mismatch for $ROOTFS_FILE: expected $ALPINE_SHA256, got $ACTUAL_SHA256"
     fi
 
     log_success "Alpine rootfs ready: $(du -h "$ROOTFS_PATH" | cut -f1)"

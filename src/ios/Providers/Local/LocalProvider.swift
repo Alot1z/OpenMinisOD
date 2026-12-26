@@ -9,6 +9,7 @@ import FoundationModels
 enum LocalProviderError: LocalizedError {
     case appleModelUnavailable(String)
     case modelNotDownloaded(String)
+    case modelChecksumMismatch(String, String, String)
     case unsupportedEngine(String)
 
     var errorDescription: String? {
@@ -17,6 +18,8 @@ enum LocalProviderError: LocalizedError {
             return "Apple Foundation Models is not available on this device: \(why)"
         case .modelNotDownloaded(let name):
             return "\(name) is not downloaded yet. Open the On-device provider and download it first."
+        case .modelChecksumMismatch(let name, let expected, let got):
+            return "Checksum mismatch for \(name): expected \(expected), got \(got). The model file was deleted."
         case .unsupportedEngine(let id):
             return "This on-device model has no usable engine: \(id)"
         }
@@ -270,10 +273,16 @@ enum LocalModelRuntime {
     }
 
     /// Get (or load) the llama.cpp engine for a GGUF model that is installed.
+    /// The file is hashed against the catalog's pinned SHA-256 first; a
+    /// mismatch deletes the file and throws before the engine loads it.
     static func llamaEngine(for descriptor: LocalModelDescriptor) throws -> LlamaEngine {
         let manager = LocalModelManager.shared
-        guard let url = manager.installedURL(for: descriptor) else {
-            throw LocalProviderError.modelNotDownloaded(descriptor.displayName)
+        let url: URL
+        do {
+            url = try manager.verifiedInstalledURL(for: descriptor)
+        } catch {
+            notifyLoadedStateChanged()
+            throw error
         }
         do {
             let engine = try LocalEngineCache.shared.engine(

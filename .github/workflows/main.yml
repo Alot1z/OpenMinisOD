@@ -5,9 +5,9 @@ on:
   push:
     branches: [main, feat/on-device-unsigned-ipa]
 
-# Needed by the release step that attaches the IPA on main or a tag.
+# Read-only by default. Only the release job on main or a tag gets write access.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ios-unsigned-ipa-${{ github.ref }}
@@ -16,12 +16,12 @@ concurrency:
 jobs:
   build-ios:
     name: Build unsigned IPA (iOS device)
-    # GitHub-hosted macOS 15 Intel (x64) image. Its readme (image 20261215)
-    # lists /Applications/Xcode_26.2.app (17C52) and iOS 26.2 SDK support
+    # GitHub-hosted macOS 15 arm64 (Apple Silicon) image. Its readme lists
+    # /Applications/Xcode_26.2.app (17C52) and iOS 26.2 SDK support
     # (iphoneos26.2 with Xcode 26.2), so the pinned Xcode/SDK checks are
-    # unchanged and the build still targets arm64 iOS device.
-    # (arm64 macos-15/macos-26 queues were cancelled repeatedly for capacity.)
-    runs-on: macos-15-intel
+    # unchanged and the build targets arm64 iOS device natively.
+    # (macos-15-intel queues were cancelled repeatedly for capacity.)
+    runs-on: macos-15
     # The whole job must stay under the 6 hour limit.
     timeout-minutes: 350
     env:
@@ -31,12 +31,12 @@ jobs:
 
     steps:
       - name: Checkout with submodules (deps/ish, deps/proot)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
       - name: Set up Go 1.25.5 for rclone-mobile
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.25.5'
           cache: false
@@ -91,11 +91,10 @@ jobs:
           } >> build/reports/toolchain-report.md
           swift --version
 
-      # Homebrew has no macOS x86_64 bottles for ninja, llvm, libarchive or
-      # pkg-config on the Intel image, so brew install there compiles from
-      # source (LLVM ran for more than two hours before cancellation). On Intel
-      # use the tools that ship with the image; on arm64 use bottle-only mode.
-      - name: Install build tools (bottle or preinstalled only)
+      # arm64 runs on Apple Silicon: use the tools preinstalled in
+      # /opt/homebrew (ninja, pkgconf, Homebrew LLVM). A missing tool is
+      # installed in bottle-only mode; any source build fails fast.
+      - name: Install build tools (preinstalled or bottle only)
         timeout-minutes: 20
         run: |
           set -euo pipefail
@@ -119,31 +118,48 @@ jobs:
             fi
           }
           if [ "$(uname -m)" = "arm64" ]; then
-            brew_install_bottle_only ninja llvm libarchive pkg-config
+            BREW_PREFIX="/opt/homebrew"
           else
-            # The macos-15-intel image ships ninja, pkgconf and Homebrew
-            # LLVM 18.1.8 (clang + ld.lld) at /usr/local/opt/llvm@18.
-            command -v ninja >/dev/null \
-              || { echo "::error::ninja is not preinstalled on $(uname -m); refusing a source build"; exit 1; }
-            if ! command -v pkg-config >/dev/null; then
-              command -v pkgconf >/dev/null \
-                || { echo "::error::pkg-config/pkgconf is not preinstalled"; exit 1; }
+            BREW_PREFIX="/usr/local"
+          fi
+          command -v ninja >/dev/null || brew_install_bottle_only ninja
+          if ! command -v pkg-config >/dev/null; then
+            if command -v pkgconf >/dev/null; then
               mkdir -p "$RUNNER_TEMP/pkgconf-bin"
               ln -sf "$(command -v pkgconf)" "$RUNNER_TEMP/pkgconf-bin/pkg-config"
               echo "$RUNNER_TEMP/pkgconf-bin" >> "$GITHUB_PATH"
-            fi
-            LLVM_PREFIX="$(brew --prefix llvm@18 2>/dev/null || true)"
-            [ -x "$LLVM_PREFIX/bin/clang" ] || LLVM_PREFIX="/usr/local/opt/llvm@18"
-            test -x "$LLVM_PREFIX/bin/clang" \
-              || { echo "::error::Preinstalled LLVM clang not found at $LLVM_PREFIX/bin/clang"; exit 1; }
-            test -x "$LLVM_PREFIX/bin/ld.lld" \
-              || { echo "::error::Preinstalled LLVM ld.lld not found at $LLVM_PREFIX/bin/ld.lld"; exit 1; }
-            # deps/build_ish.sh and the VDSO meson file probe /usr/local/opt/llvm.
-            if [ ! -e /usr/local/opt/llvm ]; then
-              ln -sfn "$LLVM_PREFIX" /usr/local/opt/llvm 2>/dev/null \
-                || sudo ln -sfn "$LLVM_PREFIX" /usr/local/opt/llvm
+            else
+              brew_install_bottle_only pkg-config
             fi
           fi
+          LLVM_PREFIX=""
+          for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
+                      "$BREW_PREFIX/opt/llvm" \
+                      "$(brew --prefix llvm@18 2>/dev/null || true)" \
+                      "$BREW_PREFIX/opt/llvm@18" \
+                      "/usr/local/opt/llvm" "/usr/local/opt/llvm@18"; do
+            if [ -n "$cand" ] && [ -x "$cand/bin/clang" ] && [ -x "$cand/bin/ld.lld" ]; then
+              LLVM_PREFIX="$cand"
+              break
+            fi
+          done
+          if [ -z "$LLVM_PREFIX" ]; then
+            if [ "$(uname -m)" = "arm64" ]; then
+              brew_install_bottle_only llvm
+              LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || true)"
+            fi
+            if [ -z "$LLVM_PREFIX" ] || [ ! -x "$LLVM_PREFIX/bin/clang" ] || [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
+              echo "::error::Preinstalled LLVM clang/ld.lld not found; refusing a source build"
+              exit 1
+            fi
+          fi
+          # deps/build_ish.sh and the VDSO meson file probe the default llvm prefix.
+          LLVM_DEFAULT="$BREW_PREFIX/opt/llvm"
+          if [ "$LLVM_PREFIX" != "$LLVM_DEFAULT" ] && [ ! -e "$LLVM_DEFAULT" ]; then
+            ln -sfn "$LLVM_PREFIX" "$LLVM_DEFAULT" 2>/dev/null \
+              || sudo ln -sfn "$LLVM_PREFIX" "$LLVM_DEFAULT"
+          fi
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
           GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
           if [ "$GO_VERSION" != "1.25.5" ]; then
             echo "::error::Go 1.25.5 is required for deps/rclone-mobile (go.mod), found $GO_VERSION"
@@ -152,18 +168,21 @@ jobs:
           {
             echo "## Build tools"
             echo "- Host architecture: $(uname -m)"
+            echo "- Homebrew prefix: $BREW_PREFIX"
+            echo "- LLVM prefix: $LLVM_PREFIX"
             echo "- ninja: $(ninja --version)"
             echo "- pkg-config: $(pkg-config --version 2>/dev/null || pkgconf --version)"
             echo "- Go: $(go version)"
             echo "- Homebrew formula versions: $(brew list --versions ninja llvm libarchive pkg-config 2>/dev/null | paste -sd ';' - || true)"
           } | tee -a build/reports/toolchain-report.md
 
-      # libarchive has no Intel macOS bottle. It is small, so build the pinned
-      # release tarball (SHA-256 checked) when the image does not already have it.
-      - name: Provide libarchive for fakefsify (pinned tarball on Intel)
+      # libarchive: use an installed copy or an arm64 bottle; otherwise build
+      # the pinned release tarball (SHA-256 checked). Intel uses the tarball.
+      - name: Provide libarchive for fakefsify (bottle or pinned tarball)
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_INSTALL_CLEANUP=1
           if [ -f /opt/homebrew/opt/libarchive/lib/libarchive.dylib ] \
             || [ -f /usr/local/opt/libarchive/lib/libarchive.dylib ] \
             || brew list --versions libarchive >/dev/null 2>&1; then
@@ -172,7 +191,30 @@ jobs:
           fi
           VERSION="3.8.12"
           SHA256="eee4c0cd98fd69ca77fa1d8aaca8fc5ecbb93551f3f577ab4fa81cee86faa950"
-          PREFIX="/usr/local/opt/libarchive"
+          if [ "$(uname -m)" = "arm64" ]; then
+            BOTTLE_LOG="$(mktemp)"
+            if timeout 300 brew install --force-bottle libarchive >"$BOTTLE_LOG" 2>&1; then
+              cat "$BOTTLE_LOG"
+              if grep -qiE "building from source" "$BOTTLE_LOG"; then
+                echo "::error::Guard: Homebrew began a source build for libarchive"
+                exit 1
+              fi
+              echo "libarchive installed from bottle"
+              exit 0
+            fi
+            if grep -qiE "building from source" "$BOTTLE_LOG"; then
+              cat "$BOTTLE_LOG"
+              echo "::error::Guard: Homebrew began a source build for libarchive"
+              exit 1
+            fi
+            echo "No libarchive bottle available; building pinned ${VERSION} tarball"
+            tail -n 20 "$BOTTLE_LOG" || true
+          fi
+          if [ "$(uname -m)" = "arm64" ]; then
+            PREFIX="/opt/homebrew/opt/libarchive"
+          else
+            PREFIX="/usr/local/opt/libarchive"
+          fi
           WORK="$RUNNER_TEMP/libarchive-build"
           rm -rf "$WORK"
           mkdir -p "$WORK"
@@ -181,7 +223,7 @@ jobs:
             "https://github.com/libarchive/libarchive/releases/download/v${VERSION}/libarchive-${VERSION}.tar.xz"
           ACTUAL="$(shasum -a 256 "$WORK/libarchive.tar.xz" | awk '{print $1}')"
           if [ "$ACTUAL" != "$SHA256" ]; then
-            echo "::error::libarchive tarball SHA-256 mismatch: $ACTUAL"
+            echo "::error::libarchive tarball SHA-256 mismatch: expected $SHA256 got $ACTUAL"
             exit 1
           fi
           tar -xJf "$WORK/libarchive.tar.xz" -C "$WORK"
@@ -219,16 +261,20 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          LLVM_PREFIX=""
-          for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
-                      /usr/local/opt/llvm /opt/homebrew/opt/llvm \
-                      "$(brew --prefix llvm@18 2>/dev/null || true)" \
-                      /usr/local/opt/llvm@18 /opt/homebrew/opt/llvm@18; do
-            if [ -n "$cand" ] && [ -x "$cand/bin/ld.lld" ]; then
-              LLVM_PREFIX="$cand"
-              break
-            fi
-          done
+          LLVM_PREFIX="${LLVM_PREFIX:-}"
+          if [ -z "$LLVM_PREFIX" ] || [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
+            LLVM_PREFIX=""
+            for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
+                        /opt/homebrew/opt/llvm \
+                        /usr/local/opt/llvm \
+                        "$(brew --prefix llvm@18 2>/dev/null || true)" \
+                        /opt/homebrew/opt/llvm@18 /usr/local/opt/llvm@18; do
+              if [ -n "$cand" ] && [ -x "$cand/bin/ld.lld" ]; then
+                LLVM_PREFIX="$cand"
+                break
+              fi
+            done
+          fi
           if [ -z "$LLVM_PREFIX" ]; then
             echo "::error::No prebuilt LLVM ld.lld found; refusing a Homebrew source build"
             exit 1
@@ -250,10 +296,17 @@ jobs:
       - name: Install Meson
         run: |
           set -euo pipefail
-          python3 -m pip install --user --break-system-packages meson || python3 -m pip install --user meson
+          MESON_VERSION="1.13.1"
+          python3 -m pip install --user --break-system-packages "meson==${MESON_VERSION}" \
+            || python3 -m pip install --user "meson==${MESON_VERSION}"
           PY_BIN="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
           echo "$HOME/Library/Python/${PY_BIN}/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/Library/Python/${PY_BIN}/bin:$PATH"
+          ACTUAL_MESON="$(meson --version)"
+          if [ "$ACTUAL_MESON" != "$MESON_VERSION" ]; then
+            echo "::error::Meson $MESON_VERSION is required, found $ACTUAL_MESON"
+            exit 1
+          fi
           meson --version
           {
             echo "- Meson: $(meson --version)"
@@ -292,6 +345,7 @@ jobs:
           TOOL_ID="$( {
             sw_vers -productVersion
             uname -m
+            echo "${LLVM_PREFIX:-}"
             go version
             meson --version
             ninja --version
@@ -308,7 +362,7 @@ jobs:
           echo "Native cache toolchain inputs: $TOOL_ID"
 
       - name: Cache native dependency outputs
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             deps/lame-3.100
@@ -474,14 +528,6 @@ jobs:
             --config "Release" \
             --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
 
-      - name: Compute release tag name
-        id: release-tag
-        run: |
-          set -euo pipefail
-          TAG="v0.1-ondevice-$(date -u +%Y%m%d)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Release tag (main or tags only): $TAG"
-
       - name: Report failure details as annotations
         if: failure()
         run: |
@@ -502,7 +548,7 @@ jobs:
 
       - name: Upload build logs and reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-logs
           path: |
@@ -512,7 +558,7 @@ jobs:
           retention-days: 30
 
       - name: Upload unsigned IPA and validation artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OpenMinisOD-unsigned-ipa
           path: |
@@ -528,11 +574,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Runs only for a push to main or a tag. A manual run or a feature
-      # branch run still produces the artifacts above but publishes no release.
+  # Separate job: only this job gets contents: write, and only on main/tags.
+  # A manual run or a feature branch run publishes no release.
+  release:
+    name: Publish unsigned IPA release
+    needs: build-ios
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download unsigned IPA artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: OpenMinisOD-unsigned-ipa
+          path: dist
+
+      - name: Compute release tag name
+        id: release-tag
+        run: |
+          set -euo pipefail
+          TAG="v0.1-ondevice-$(date -u +%Y%m%d)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release tag (main or tags only): $TAG"
+
       - name: Create or update GitHub Release with the unsigned IPA
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.release-tag.outputs.tag }}
