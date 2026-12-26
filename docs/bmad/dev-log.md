@@ -269,6 +269,10 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   error-matching log lines plus the last 4 log lines, because buffered stdout
   can push the fatal line out of a plain `tail -n 10`.
 
+- Push `edbc373` (ld.lld fix) -> run 51937961026 stayed queued on `macos-26`
+  from 10:58:54 and was cancelled at 11:14:29 UTC without a runner (capacity).
+  The ld.lld fix has not executed yet.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
