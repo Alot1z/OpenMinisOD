@@ -247,6 +247,28 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
 - Switched the runner label to `macos-26` (still GitHub-hosted macOS arm64,
   same pinned Xcode 26.2 and iOS 26.2 SDK) as a capacity workaround.
 
+- Push `5a5f6dc` (`macos-26`) -> run 51936412365 acquired a runner at 10:49:56
+  UTC and failed at 10:55:18 in "Build native dependencies". The new error
+  annotations named the failing script: `./deps/build_ish.sh`, with
+  `clang: error: invalid linker name in argument '-fuse-ld=lld'`.
+  `build_lame.sh` and `build_ffmpeg.sh` passed before it.
+- Root cause: `libish.a` depends on the arm64 VDSO custom target
+  (`deps/ish/meson.build` includes `vdso` in `libish` sources).
+  `vdso/arm64/meson.build` picks Homebrew LLVM clang
+  (`/opt/homebrew/opt/llvm/bin/clang`) and compiles the VDSO with
+  `-fuse-ld=lld`, but `llvm` is keg-only and its `ld.lld` is not on `PATH`,
+  so clang rejects the linker name and the main ninja build fails. The
+  artifact `build-logs` exists (35,434 bytes, sha256
+  `7120e15c3a40896dcce244f33831bcfde637ff16d5eb9f918d503b68c68c9816`) but
+  artifact download returns 401 without authentication.
+- Fix: workflow step "Expose Homebrew LLVM linker for iSH VDSO" creates a
+  symlink dir `$RUNNER_TEMP/llvm-linker-bin/ld.lld` -> LLVM `ld.lld`
+  (installs the `lld` formula only if the llvm keg lacks it), adds that dir to
+  `GITHUB_PATH`, checks it is executable and records its version in the
+  toolchain report. Native failure annotations now also print the last 5
+  error-matching log lines plus the last 4 log lines, because buffered stdout
+  can push the fatal line out of a plain `tail -n 10`.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real

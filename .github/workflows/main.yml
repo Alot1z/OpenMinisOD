@@ -97,6 +97,26 @@ jobs:
             echo "- Go: $(go version)"
           } | tee -a build/reports/toolchain-report.md
 
+      - name: Expose Homebrew LLVM linker for iSH VDSO
+        run: |
+          set -euo pipefail
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          if [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
+            brew install lld
+            LLVM_PREFIX="$(brew --prefix lld)"
+          fi
+          LINKER_BIN="$RUNNER_TEMP/llvm-linker-bin"
+          mkdir -p "$LINKER_BIN"
+          ln -sf "$LLVM_PREFIX/bin/ld.lld" "$LINKER_BIN/ld.lld"
+          test -x "$LINKER_BIN/ld.lld" \
+            || { echo "::error::ld.lld not found in $LLVM_PREFIX/bin"; exit 1; }
+          echo "$LINKER_BIN" >> "$GITHUB_PATH"
+          {
+            echo "## LLVM linker (iSH VDSO uses clang -fuse-ld=lld)"
+            echo "- lld: $("$LINKER_BIN/ld.lld" --version | head -n 1)"
+            echo
+          } | tee -a build/reports/toolchain-report.md
+
       - name: Install Meson
         run: |
           set -euo pipefail
@@ -179,8 +199,11 @@ jobs:
             echo "==> Running $script (log: $log)"
             if ! "$script" 2>&1 | tee "$log"; then
               echo "::error::Native build script failed: $script"
-              tail -n 10 "$log" | while IFS= read -r line; do
+              grep -E "error:|fatal error:|Undefined symbols|ninja: build stopped|ld: |No such file|not found" "$log" | tail -n 5 | while IFS= read -r line; do
                 echo "::error::$(printf '%s' "$line" | cut -c1-800)"
+              done
+              tail -n 4 "$log" | while IFS= read -r line; do
+                echo "::error::tail: $(printf '%s' "$line" | cut -c1-800)"
               done
               exit 1
             fi

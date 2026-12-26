@@ -148,6 +148,15 @@ scheme's BuildAction.
   `docs/bmad/code-review.md`, `docs/bmad/architecture.md`,
   `docs/bmad/epics-and-stories.md` (this pass).
 
+## 7.1 CI evidence from run 51936412365 (Xcode 26.2, iOS 26.2 SDK)
+- `deps/build_lame.sh` and `deps/build_ffmpeg.sh` completed successfully on
+  Xcode 26.2 / iOS 26.2 SDK. The earlier concern about `-fembed-bitcode` in
+  `build_lame.sh` was not an issue in this toolchain.
+- `deps/build_ish.sh` failed: the arm64 VDSO build uses `-fuse-ld=lld` with
+  Homebrew LLVM clang, and `ld.lld` was not on `PATH` (keg-only `llvm`).
+  Fixed in the workflow by exposing `ld.lld` via a symlink dir on
+  `GITHUB_PATH`; see `dev-log.md` (run 51936412365).
+
 ## 8. Unresolved / not tested here
 
 - No macOS/Xcode in this workspace: `xcodebuild -showBuildSettings` and the
