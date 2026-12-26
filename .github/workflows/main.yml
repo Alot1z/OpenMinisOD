@@ -16,9 +16,12 @@ concurrency:
 jobs:
   build-ios:
     name: Build unsigned IPA (iOS device)
-    # GitHub-hosted macOS 15 arm64 image; it ships Xcode 26.2 and the iOS 26.2 SDK.
-    # (macos-26 also had arm64 capacity queue cancellations.)
-    runs-on: macos-15
+    # GitHub-hosted macOS 15 Intel (x64) image. Its readme (image 20261215)
+    # lists /Applications/Xcode_26.2.app (17C52) and iOS 26.2 SDK support
+    # (iphoneos26.2 with Xcode 26.2), so the pinned Xcode/SDK checks are
+    # unchanged and the build still targets arm64 iOS device.
+    # (arm64 macos-15/macos-26 queues were cancelled repeatedly for capacity.)
+    runs-on: macos-15-intel
     # The whole job must stay under the 6 hour limit.
     timeout-minutes: 350
     env:
@@ -172,6 +175,9 @@ jobs:
             meson --version
             ninja --version
             brew list --versions ninja llvm libarchive pkg-config
+            brew list --versions lld 2>/dev/null || true
+            command -v ld.lld
+            ld.lld --version | head -1
             xcrun --sdk iphoneos metal --version | head -1
           } 2>&1 | tr '\n' ';' )"
           TOOL_HASH="$(printf '%s' "$TOOL_ID" | shasum -a 256 | awk '{print $1}' | cut -c1-16)"

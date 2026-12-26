@@ -348,6 +348,26 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   1.25.5 pin (workflow) plus this log. To continue, re-run run 51952639655 or
   dispatch the workflow on the branch when a runner is available.
 
+- Manual `workflow_dispatch` run 51954905144 (attempt 1, event
+  `workflow_dispatch`, ref `feat/on-device-unsigned-ipa`, commit `4b80fb7`)
+  queued from 13:32:35 and its job was cancelled at 13:47:39 UTC without a
+  runner (capacity). No step ran. Classified as BLOCKED infrastructure, not a
+  build failure.
+
+### Runner fallback to `macos-15-intel`
+- Compatibility checked before the switch: docs.github.com maps the
+  `macos-15-intel` label to the Intel image readme
+  `images/macos/macos-15-Readme.md`; that readme (image version
+  `20261215.0925.1`, macOS 15.8.3) lists `/Applications/Xcode_26.2.app`
+  (build 17C52) and `iphoneos26.2` (Xcode 26.2, 26.3).
+  `images/macos/toolsets/toolset-15.json` `x64` lists `Xcode_26.2_Universal`
+  with the iOS 26.2 runtime. The pinned Xcode/SDK assertions are unchanged
+  and the build target stays arm64 iOS device.
+- Cache fingerprint: `Compute native dependency cache key` now also records
+  `brew list --versions lld`, `command -v ld.lld` and
+  `ld.lld --version | head -1` inside the toolchain hash, so a linker change
+  cannot reuse native outputs built with a different linker.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
