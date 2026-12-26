@@ -5,13 +5,18 @@ on:
   push:
     branches: [main, feat/on-device-unsigned-ipa]
 
-# Read-only by default. Only the release job on main or a tag gets write access.
+# The build job publishes the unsigned IPA to a GitHub Release.
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ios-unsigned-ipa-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  # Bump this one value to publish the next build to a new tag and release.
+  # Keep the same value to replace the assets on the existing release.
+  RELEASE_TAG: v0.1.0-ondevice
 
 jobs:
   build-ios:
@@ -662,42 +667,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Separate job: only this job gets contents: write, and only on main/tags.
-  # A manual run or a feature branch run publishes no release.
-  release:
-    name: Publish unsigned IPA release
-    needs: build-ios
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download unsigned IPA artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: OpenMinisOD-unsigned-ipa
-          path: dist
-
-      - name: Compute release tag name
-        id: release-tag
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v0.1-ondevice-$(date -u +%Y%m%d)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Release tag (main or tags only): $TAG"
-
-      - name: Create or update GitHub Release with the unsigned IPA
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ steps.release-tag.outputs.tag }}
-          name: ${{ steps.release-tag.outputs.tag }}
-          body: |
-            Unsigned iOS build of OpenMinisOD (OpenMinisOD-unsigned.ipa).
-            Sideload it yourself. This build includes the keyless On-device provider.
-            Built from commit ${{ github.sha }}.
-            Check the SHA-256 in OpenMinisOD-unsigned.ipa.sha256 and read IPA-VALIDATION-REPORT.md.
-          files: |
-            dist/OpenMinisOD-unsigned.ipa
-            dist/OpenMinisOD-unsigned.ipa.sha256
-          fail_on_unmatched_files: true
+          IPA="dist/OpenMinisOD-unsigned.ipa"
+          SHA="$IPA.sha256"
+          PROV="dist/BUILD-PROVENANCE.md"
+          for f in "$IPA" "$SHA" "$PROV"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing release asset $f"
+              exit 1
+            fi
+          done
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists. Upload assets to it."
+          else
+            echo "Release $RELEASE_TAG not found. Create tag and release."
+            gh release create "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --title "OpenMinisOD ${RELEASE_TAG#v} unsigned IPA" \
+              --notes "Unsigned build of the full OpenMinis app from commit ${GITHUB_SHA}. This build includes the keyless On-device provider."
+          fi
+          gh release upload "$RELEASE_TAG" "$IPA" "$SHA" "$PROV" --clobber
+          echo "== Release assets =="
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | "\(.name) \(.url)"'
