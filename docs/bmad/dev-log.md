@@ -242,6 +242,10 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   `c16e4df` so the next run reports which script failed and its last lines.
 - Push `c16e4df` -> run 51932832646 cancelled at 10:26:55 without a step:
   same "job was not acquired by Runner of type hosted" capacity error.
+- Push `7788291` -> run 51934688516 cancelled at 10:43:34 without a step:
+  same capacity error, third queue cancellation in a row on macos-15.
+- Switched the runner label to `macos-26` (still GitHub-hosted macOS arm64,
+  same pinned Xcode 26.2 and iOS 26.2 SDK) as a capacity workaround.
 
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation

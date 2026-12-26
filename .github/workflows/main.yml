@@ -16,8 +16,9 @@ concurrency:
 jobs:
   build-ios:
     name: Build unsigned IPA (iOS device)
-    # GitHub-hosted macOS 15 arm64 image; it ships Xcode 26.2 and the iOS 26.2 SDK.
-    runs-on: macos-15
+    # GitHub-hosted macOS 26 arm64 image; it ships Xcode 26.2 and the iOS 26.2 SDK.
+    # (macos-15 had repeated arm64 capacity queue cancellations.)
+    runs-on: macos-26
     # The whole job must stay under the 6 hour limit.
     timeout-minutes: 350
     env:
