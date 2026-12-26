@@ -1,4 +1,8 @@
 import Foundation
+import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Download manager for on-device GGUF models.
 ///
@@ -15,11 +19,14 @@ final class LocalModelManager: NSObject, ObservableObject, URLSessionDownloadDel
     @Published private(set) var installedIDs: Set<String> = []
     /// Last error message per model id.
     @Published private(set) var errors: [String: String] = [:]
+    /// Id of the GGUF model currently loaded in memory, if any.
+    @Published private(set) var loadedModelID: String? = nil
 
     private var tasks: [Int: String] = [:]          // taskIdentifier -> model id
     private var idByTask: [String: URLSessionDownloadTask] = [:]
     private var session: URLSession!
     private let fileManager = FileManager.default
+    private var memoryWarningObserver: NSObjectProtocol?
 
     private override init() {
         super.init()
@@ -31,6 +38,21 @@ final class LocalModelManager: NSObject, ObservableObject, URLSessionDownloadDel
         queue.maxConcurrentOperationCount = 1
         session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
         refreshInstalled()
+        // A memory warning is the system asking for room. Unload the model;
+        // a running answer stops first and frees its memory when it ends.
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.unloadFromMemory()
+        }
+        #endif
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
     }
 
     // MARK: - Paths
@@ -92,10 +114,32 @@ final class LocalModelManager: NSObject, ObservableObject, URLSessionDownloadDel
     func delete(_ descriptor: LocalModelDescriptor) {
         guard descriptor.engine == .llamaCpp else { return }
         cancelDownload(descriptor)
+        // Free the weights before the file disappears.
+        LocalEngineCache.shared.unload(modelID: descriptor.id)
+        refreshLoadedState()
         let url = fileURL(for: descriptor)
         try? fileManager.removeItem(at: url)
         installedIDs.remove(descriptor.id)
         errors[descriptor.id] = nil
+    }
+
+    // MARK: - Loaded model (memory)
+
+    /// True when this model is the one loaded in memory.
+    func isLoaded(_ descriptor: LocalModelDescriptor) -> Bool {
+        loadedModelID == descriptor.id
+    }
+
+    /// Read the engine cache and publish the loaded model id.
+    func refreshLoadedState() {
+        let current = LocalEngineCache.shared.loadedModelID
+        if loadedModelID != current { loadedModelID = current }
+    }
+
+    /// Stop any answer and free the loaded model's memory.
+    func unloadFromMemory() {
+        LocalEngineCache.shared.unloadAll()
+        loadedModelID = nil
     }
 
     // MARK: - URLSessionDownloadDelegate

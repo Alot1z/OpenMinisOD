@@ -251,10 +251,13 @@ struct ProviderInstanceDetailView: View {
             }
 
             // MARK: Network route — [T-net-ios-phase3] Settings > Network
-            #if os(iOS)
-            // The Mac's network pages (SETTINGS_PARITY #19-21) are not moved yet.
-            ProviderNetworkRouteSection(instanceId: instance.id)
-            #endif
+            // On-device models make no network calls, so there is no route to set.
+            if instance.providerType != .onDevice {
+                #if os(iOS)
+                // The Mac's network pages (SETTINGS_PARITY #19-21) are not moved yet.
+                ProviderNetworkRouteSection(instanceId: instance.id)
+                #endif
+            }
 
             // [T-mimo-shadow-voice] These LLM-config fields are gated by their own
             // providerType/capability checks (supportsCustomUserAgent, API-format
@@ -360,6 +363,11 @@ struct ProviderInstanceDetailView: View {
                 ))
             }
 
+            // Quota, thinking rules, the cloud model list and custom models only
+            // apply to network providers. The On-device screen shows the local
+            // catalog and its download controls instead (LocalModelsSection).
+            if instance.providerType != .onDevice {
+
             // MARK: Quota
             // [T-provider-quota] The account's upstream balance / quota, between
             // Status and Thinking Rules (design §9.2). Hidden for a disabled
@@ -445,6 +453,7 @@ struct ProviderInstanceDetailView: View {
                 Button("Add Custom Model") {
                     showAddCustomModel = true
                 }
+            }
             }
 
             // MARK: Voice Service (shadow)

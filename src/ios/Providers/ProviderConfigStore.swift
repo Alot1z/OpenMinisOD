@@ -1049,6 +1049,17 @@ final class ProviderConfigStore: ObservableObject {
             if hasManualToken || instance.providerType.oauthSupportsModelDiscovery {
                 Task { await refreshModels(for: instance) }
             }
+        } else if instance.providerType == .onDevice {
+            // [Local-on-device] Models are compiled in; seed them right away so
+            // the provider is usable with no network round-trip.
+            let builtIn = LocalModelCatalog.allLLMModels
+            let entries = builtIn.map { model in
+                ModelEntry(providerInstanceId: instance.id, model: model)
+            }
+            config.modelEntries.append(contentsOf: entries)
+            logger.info("[ModelList] addInstance (on-device): instance=\(instance.label) seeded \(entries.count) local models")
+            save()
+            return
         } else if !VoiceProviderTemplate.mockEntries(for: instance).isEmpty {
             let mock = VoiceProviderTemplate.mockEntries(for: instance)
             config.modelEntries.append(contentsOf: mock)

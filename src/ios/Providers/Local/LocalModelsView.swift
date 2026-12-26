@@ -17,6 +17,7 @@ struct LocalModelsSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Models download directly from Hugging Face and run on this iPhone. No API key and no cloud provider are used.")
+                Text("After a model is installed, pick it in the chat model picker. Only one installed model stays in memory at a time. Tap Unload to free memory when you are done.")
                 Text("Small 1B to 4B models can be slow or weak at multi-step agent work. They are better for chat, summaries and simple tasks. If a tool call fails, try a larger model or a cloud provider.")
                 Text("Apple Foundation Models is built into iOS 26+ and needs Apple Intelligence enabled.")
             }
@@ -87,6 +88,12 @@ private struct LocalModelRow: View {
                     .foregroundStyle(AppleFoundationSupport.isAvailable ? .green : .orange)
             }
 
+            if manager.isLoaded(descriptor) {
+                Text("Loaded in memory · runs on this iPhone")
+                    .font(.caption)
+                    .foregroundStyle(.teal)
+            }
+
             Button {
                 isExpanded.toggle()
             } label: {
@@ -132,6 +139,13 @@ private struct LocalModelRow: View {
             .controlSize(.small)
         } else if manager.isInstalled(descriptor) {
             HStack(spacing: 6) {
+                if manager.isLoaded(descriptor) {
+                    Button("Unload") {
+                        manager.unloadFromMemory()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .font(.caption)

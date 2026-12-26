@@ -2,22 +2,34 @@ import Foundation
 import LlamaSwift
 
 /// Errors from the in-app llama.cpp engine.
+///
+/// Messages are written for the user, not for a log: they say what failed and
+/// what to try next (usually: close apps, or pick a smaller model).
 enum LocalEngineError: LocalizedError {
     case modelFileMissing
-    case modelLoadFailed(String)
+    case modelLoadFailed
     case contextCreateFailed
     case tokenizeFailed
     case decodeFailed(Int32)
+    case busy
     case unsupportedModel(String)
 
     var errorDescription: String? {
         switch self {
-        case .modelFileMissing: return "The model file is not downloaded yet. Download it in the On-device provider settings."
-        case .modelLoadFailed(let path): return "Could not load the model file: \(path)"
-        case .contextCreateFailed: return "Could not create the model context (out of memory?)."
-        case .tokenizeFailed: return "Could not tokenize the prompt."
-        case .decodeFailed(let code): return "Model evaluation failed (code \(code))."
-        case .unsupportedModel(let id): return "Unknown on-device model: \(id)"
+        case .modelFileMissing:
+            return "The model file is not downloaded yet. Download it in the On-device provider settings."
+        case .modelLoadFailed:
+            return "Could not load the model. The iPhone may be low on memory. Close other apps, or pick a smaller model."
+        case .contextCreateFailed:
+            return "Could not create the model context. The iPhone may be low on memory. Close other apps, or pick a smaller model."
+        case .tokenizeFailed:
+            return "Could not read the prompt. Try a shorter message."
+        case .decodeFailed(let code):
+            return "The model stopped with an error (code \(code)). This can happen when the iPhone is low on memory. Try again, or pick a smaller model."
+        case .busy:
+            return "The model is still answering another request. Wait for it to finish, then try again."
+        case .unsupportedModel(let id):
+            return "Unknown on-device model: \(id)"
         }
     }
 }
@@ -36,6 +48,8 @@ final class LlamaEngine {
 
     private let stateLock = NSLock()
     private var cancelled = false
+    private var generating = false
+
     private static let backendInit: Void = {
         llama_backend_init()
     }()
@@ -50,11 +64,11 @@ final class LlamaEngine {
         // Offload every layer to Metal when the binary has the GPU backend.
         modelParams.n_gpu_layers = -1
         guard let loadedModel = llama_model_load_from_file(modelPath, modelParams) else {
-            throw LocalEngineError.modelLoadFailed(modelPath)
+            throw LocalEngineError.modelLoadFailed
         }
         guard let loadedVocab = llama_model_get_vocab(loadedModel) else {
             llama_model_free(loadedModel)
-            throw LocalEngineError.modelLoadFailed(modelPath)
+            throw LocalEngineError.modelLoadFailed
         }
 
         var contextParams = llama_context_default_params()
@@ -94,12 +108,6 @@ final class LlamaEngine {
         return value
     }
 
-    private func resetCancellation() {
-        stateLock.lock()
-        cancelled = false
-        stateLock.unlock()
-    }
-
     // MARK: - Generation
 
     /// Run one generation.
@@ -116,16 +124,42 @@ final class LlamaEngine {
         temperature: Double,
         onToken: (String) -> Void
     ) throws -> (text: String, promptTokens: Int, outputTokens: Int) {
-        resetCancellation()
+        // One generation at a time per loaded model: two at once would share
+        // one KV cache and corrupt each other.
+        stateLock.lock()
+        if generating {
+            stateLock.unlock()
+            throw LocalEngineError.busy
+        }
+        generating = true
+        cancelled = false
+        stateLock.unlock()
+        defer {
+            stateLock.lock()
+            generating = false
+            cancelled = false
+            stateLock.unlock()
+        }
 
-        let prompt = renderPrompt(messages)
-        var promptTokens = tokenize(prompt)
-        guard !promptTokens.isEmpty else { throw LocalEngineError.tokenizeFailed }
-
-        let outputLimit = max(1, min(maxTokens, max(16, contextTokens - 32)))
+        let outputLimit = max(1, min(maxTokens, min(2048, max(16, contextTokens / 2))))
         let maxPromptTokens = max(16, contextTokens - outputLimit - 8)
+
+        // Render, then drop the OLDEST non-system messages until the prompt
+        // fits. The system prompt carries the agent rules and the tool list,
+        // so it must survive trimming.
+        var working = messages
+        var prompt = renderPrompt(working)
+        var promptTokens = tokenize(prompt)
+        while promptTokens.count > maxPromptTokens,
+              working.count > 1,
+              let dropIndex = working.firstIndex(where: { $0.role != "system" }) {
+            working.remove(at: dropIndex)
+            prompt = renderPrompt(working)
+            promptTokens = tokenize(prompt)
+        }
+        guard !promptTokens.isEmpty else { throw LocalEngineError.tokenizeFailed }
         if promptTokens.count > maxPromptTokens {
-            // Keep the newest part of the conversation, drop the oldest tokens.
+            // A single message is longer than the whole window: keep its tail.
             promptTokens = Array(promptTokens.suffix(maxPromptTokens))
         }
 
@@ -146,7 +180,9 @@ final class LlamaEngine {
             index = end
         }
 
-        let sampler = makeSampler(temperature: temperature)
+        guard let sampler = makeSampler(temperature: temperature) else {
+            throw LocalEngineError.decodeFailed(-1)
+        }
         defer { llama_sampler_free(sampler) }
 
         var text = ""
@@ -159,7 +195,11 @@ final class LlamaEngine {
             generated += 1
 
             var piece = [CChar](repeating: 0, count: 256)
-            let pieceLength = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
+            var pieceLength = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
+            if pieceLength < 0 {
+                piece = [CChar](repeating: 0, count: Int(-pieceLength))
+                pieceLength = llama_token_to_piece(vocab, token, &piece, Int32(piece.count), 0, false)
+            }
             if pieceLength > 0 {
                 let bytes = piece.prefix(Int(pieceLength)).map { UInt8(bitPattern: $0) }
                 let string = String(decoding: bytes, as: UTF8.self)
@@ -199,8 +239,8 @@ final class LlamaEngine {
         var cRoles: [UnsafeMutablePointer<CChar>?] = []
         var cContents: [UnsafeMutablePointer<CChar>?] = []
         defer {
-            cRoles.forEach { free($0) }
-            cContents.forEach { free($0) }
+            for pointer in cRoles { free(pointer) }
+            for pointer in cContents { free(pointer) }
         }
         var cMessages: [llama_chat_message] = []
         for message in messages {
@@ -241,9 +281,9 @@ final class LlamaEngine {
 
     // MARK: - Sampler
 
-    private func makeSampler(temperature: Double) -> OpaquePointer {
+    private func makeSampler(temperature: Double) -> UnsafeMutablePointer<llama_sampler>? {
         let params = llama_sampler_chain_default_params()
-        let chain = llama_sampler_chain_init(params)!
+        guard let chain = llama_sampler_chain_init(params) else { return nil }
         if temperature <= 0.01 {
             llama_sampler_chain_add(chain, llama_sampler_init_greedy())
         } else {
@@ -271,15 +311,43 @@ final class LocalEngineCache {
         if let current, current.id == descriptor.id, current.path == path {
             return current.engine
         }
+        // Dropping the old tuple frees its context and weights when no
+        // generation is still holding the engine.
         current = nil
         let engine = try LlamaEngine(modelPath: path, contextTokens: contextTokens)
         current = (descriptor.id, path, engine)
         return engine
     }
 
+    /// Stop the running generation (if any).
     func cancelCurrent() {
         lock.lock()
         let engine = current?.engine
+        lock.unlock()
+        engine?.cancel()
+    }
+
+    /// Id of the model currently loaded in memory, if any.
+    var loadedModelID: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return current?.id
+    }
+
+    /// Drop one loaded model from memory (used when its file is deleted).
+    func unload(modelID: String) {
+        lock.lock()
+        let engine = current?.id == modelID ? current?.engine : nil
+        if current?.id == modelID { current = nil }
+        lock.unlock()
+        engine?.cancel()
+    }
+
+    /// Stop any generation and free the loaded model's memory.
+    func unloadAll() {
+        lock.lock()
+        let engine = current?.engine
+        current = nil
         lock.unlock()
         engine?.cancel()
     }

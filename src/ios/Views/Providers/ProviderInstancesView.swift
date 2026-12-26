@@ -377,7 +377,7 @@ private struct InstanceRow: View {
                 Text(instance.label)
                     .font(.body.weight(.medium))
                 HStack(spacing: 6) {
-                    Text(instance.credentialType == .apiKey ? "API Key" : "OAuth")
+                    Text(instance.providerType == .onDevice ? AppLocalized("On-device") : (instance.credentialType == .apiKey ? "API Key" : "OAuth"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("·")

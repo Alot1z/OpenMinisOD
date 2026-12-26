@@ -4,8 +4,6 @@ import Foundation
 import FoundationModels
 #endif
 
-private let localLogger = AppLogger(category: "LocalProvider")
-
 // MARK: - Errors
 
 enum LocalProviderError: LocalizedError {
@@ -44,7 +42,7 @@ enum AppleFoundationRunner {
         case .unavailable(.appleIntelligenceNotEnabled):
             return "Turn on Apple Intelligence in Settings to use the system model."
         case .unavailable(.modelNotReady):
-            return "The system model is still downloading. Try again later."
+            return "The system model is still getting ready. Try again later."
         case .unavailable:
             return "Unavailable on this device."
         @unknown default:
@@ -116,7 +114,7 @@ enum AppleFoundationSupport {
 // MARK: - Prompt flattening and the local tool-call protocol
 
 enum LocalPrompt {
-    struct Message {
+    struct Message: Sendable {
         let role: String
         let content: String
     }
@@ -211,13 +209,22 @@ struct LocalParsedToolCall {
 enum LocalToolCallParser {
     /// Parse the JSON tool-call envelope from model output. Returns nil when the
     /// output is a normal text answer.
+    ///
+    /// The WHOLE trimmed output must be one JSON object (an optional markdown
+    /// code fence around it is allowed). Prose that happens to contain braces
+    /// is never mistaken for a tool call.
     static func parse(_ text: String) -> [LocalParsedToolCall]? {
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else {
-            return nil
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("```") {
+            var lines = trimmed.components(separatedBy: .newlines)
+            if let first = lines.first, first.hasPrefix("```") { lines.removeFirst() }
+            if let last = lines.last, last.trimmingCharacters(in: .whitespaces).hasPrefix("```") { lines.removeLast() }
+            trimmed = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let jsonText = String(text[start...end])
-        guard let data = jsonText.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+              let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let root = object as? [String: Any] else {
             return nil
         }
         let rawCalls: [[String: Any]]
@@ -225,7 +232,7 @@ enum LocalToolCallParser {
             rawCalls = calls
         } else if let single = root["tool_call"] as? [String: Any] {
             rawCalls = [single]
-        } else if root["name"] != nil {
+        } else if root["name"] != nil, root["arguments"] != nil {
             rawCalls = [root]
         } else {
             return nil
@@ -254,7 +261,7 @@ enum LocalToolCallParser {
 // MARK: - Engine resolution
 
 enum LocalModelRuntime {
-    /// Resolve the descriptor and, for GGUF, the engine for a model id.
+    /// Resolve the descriptor for a model id.
     static func descriptor(for modelId: String) throws -> LocalModelDescriptor {
         guard let descriptor = LocalModelCatalog.descriptor(for: modelId) else {
             throw LocalEngineError.unsupportedModel(modelId)
@@ -262,14 +269,29 @@ enum LocalModelRuntime {
         return descriptor
     }
 
+    /// Get (or load) the llama.cpp engine for a GGUF model that is installed.
     static func llamaEngine(for descriptor: LocalModelDescriptor) throws -> LlamaEngine {
         let manager = LocalModelManager.shared
         guard let url = manager.installedURL(for: descriptor) else {
             throw LocalProviderError.modelNotDownloaded(descriptor.displayName)
         }
-        return try LocalEngineCache.shared.engine(
-            for: descriptor, path: url.path, contextTokens: descriptor.runtimeContextTokens
-        )
+        do {
+            let engine = try LocalEngineCache.shared.engine(
+                for: descriptor, path: url.path, contextTokens: descriptor.runtimeContextTokens
+            )
+            notifyLoadedStateChanged()
+            return engine
+        } catch {
+            notifyLoadedStateChanged()
+            throw error
+        }
+    }
+
+    /// Keep the UI's "in memory" state in step with the engine cache.
+    private static func notifyLoadedStateChanged() {
+        DispatchQueue.main.async {
+            LocalModelManager.shared.refreshLoadedState()
+        }
     }
 }
 
@@ -356,6 +378,12 @@ final class LocalAgentProvider: AgentProvider {
 
     func echoesReasoningContent(thinkingLevel: ThinkingLevel) -> Bool { false }
 
+    private enum StreamMode {
+        case pending
+        case streaming
+        case holding
+    }
+
     func streamAgentMessageClamped(
         messages: [AgentMessage],
         systemPrompt: String?,
@@ -377,16 +405,19 @@ final class LocalAgentProvider: AgentProvider {
             let task = Task.detached(priority: .userInitiated) {
                 do {
                     var fullText = ""
+                    var startedTextBlock = false
+                    var emittedCount = 0
+                    var mode: StreamMode = .pending
+
                     switch descriptor.engine {
                     case .appleFoundationModels:
                         let prompt = flattened.map { "\($0.role): \($0.content)" }.joined(separator: "\n")
-                        let text = try await AppleFoundationSupport.generate(
+                        fullText = try await AppleFoundationSupport.generate(
                             systemPrompt: fullSystem.isEmpty ? nil : fullSystem,
                             prompt: prompt,
                             maxTokens: maxTokens,
                             temperature: 0.7
                         )
-                        fullText = text
 
                     case .llamaCpp:
                         let engine = try LocalModelRuntime.llamaEngine(for: descriptor)
@@ -397,31 +428,30 @@ final class LocalAgentProvider: AgentProvider {
                         for message in flattened {
                             chat.append((role: message.role, content: message.content))
                         }
-                        // Stream visible text as it arrives, holding back once the
-                        // answer looks like a tool-call JSON envelope.
-                        var emittedCount = 0
-                        var holdingForTool = false
-                        let result = try engine.generate(
+                        _ = try engine.generate(
                             messages: chat,
                             maxTokens: maxTokens,
                             temperature: 0.7
                         ) { piece in
                             fullText += piece
-                            if !holdingForTool {
-                                let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if trimmed.hasPrefix("{") {
-                                    holdingForTool = true
-                                } else {
-                                    let visible = fullText
-                                    if visible.count > emittedCount {
-                                        let delta = String(visible.dropFirst(emittedCount))
-                                        emittedCount = visible.count
-                                        continuation.yield(.textDelta(delta))
-                                    }
+                            // Wait for the first non-space character: plain text
+                            // streams live, a JSON object is held back because it
+                            // may be a tool call.
+                            if case .pending = mode, let first = fullText.first(where: { !$0.isWhitespace }) {
+                                mode = first == "{" ? .holding : .streaming
+                            }
+                            if case .streaming = mode {
+                                if !startedTextBlock {
+                                    startedTextBlock = true
+                                    continuation.yield(.contentBlockStart(.text))
+                                }
+                                if fullText.count > emittedCount {
+                                    let delta = String(fullText.dropFirst(emittedCount))
+                                    emittedCount = fullText.count
+                                    continuation.yield(.textDelta(delta))
                                 }
                             }
                         }
-                        _ = result
                     }
 
                     if let calls = LocalToolCallParser.parse(fullText) {
@@ -431,13 +461,13 @@ final class LocalAgentProvider: AgentProvider {
                         }
                         continuation.yield(.done(stopReason: .toolUse))
                     } else {
-                        let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if descriptor.engine == .appleFoundationModels || trimmed.hasPrefix("{") {
-                            // Nothing was streamed yet for these paths.
-                            if !fullText.isEmpty {
-                                continuation.yield(.contentBlockStart(.text))
-                                continuation.yield(.textDelta(fullText))
-                            }
+                        // Apple, held-back JSON and anything not streamed yet is
+                        // sent as one text block. Streamed text is already out.
+                        if !startedTextBlock && !fullText.isEmpty {
+                            continuation.yield(.contentBlockStart(.text))
+                            continuation.yield(.textDelta(fullText))
+                        } else if !fullText.isEmpty && startedTextBlock && emittedCount < fullText.count {
+                            continuation.yield(.textDelta(String(fullText.dropFirst(emittedCount))))
                         }
                         continuation.yield(.done(stopReason: .endTurn))
                     }
