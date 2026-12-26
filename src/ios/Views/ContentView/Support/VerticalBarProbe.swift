@@ -31,12 +31,17 @@ struct VerticalBarProbe: UIViewRepresentable {
             super.init(frame: frame)
             isUserInteractionEnabled = false
             isHidden = true
+            // The vertical-bar trait exists only in the iOS 27.1 SDK. With the
+            // iOS 26.2 SDK this registration is compiled out and the probe
+            // reports false, the same as on iOS before 27.1.
+            #if compiler(>=6.4) && canImport(UIKit, _version: 9127.0.85)
             if #available(iOS 27.1, *) {
                 registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
                     (probe: ProbeView, _: UITraitCollection) in
                     probe.report()
                 }
             }
+            #endif
         }
 
         @available(*, unavailable)
@@ -49,9 +54,14 @@ struct VerticalBarProbe: UIViewRepresentable {
 
         func report() {
             var vertical = false
+            #if compiler(>=6.4) && canImport(UIKit, _version: 9127.0.85)
             if #available(iOS 27.1, *) {
                 vertical = traitCollection.verticalBarEdge != .unspecified
             }
+            #else
+            // iOS 26.2 SDK: no vertical-bar trait to read; the answer stays
+            // false, the same as on iOS before 27.1.
+            #endif
             guard vertical != last else { return }
             last = vertical
             let onChange = onChange
@@ -65,9 +75,15 @@ struct VerticalBarProbe: UIViewRepresentable {
     /// turn later). False before iOS 27.1 and when no scene is connected yet.
     @MainActor
     static func sceneUsesVerticalBar() -> Bool {
+        #if compiler(>=6.4) && canImport(UIKit, _version: 9127.0.85)
         guard #available(iOS 27.1, *), let scene = SceneMetrics.activeWindowScene() else { return false }
         let traits = scene.keyWindow?.traitCollection ?? scene.traitCollection
         return traits.verticalBarEdge != .unspecified
+        #else
+        // iOS 26.2 SDK: no vertical-bar trait to read; false, the same as on
+        // iOS before 27.1 or when no scene is connected.
+        return false
+        #endif
     }
 
     func makeUIView(context: Context) -> ProbeView {
