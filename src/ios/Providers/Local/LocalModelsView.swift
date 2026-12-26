@@ -7,7 +7,7 @@ struct LocalModelsSection: View {
 
     var body: some View {
         Section {
-            ForEach(groupedFamilies, id: \.family) { group in
+            ForEach(groupedFamilies) { group in
                 ForEach(group.models) { descriptor in
                     LocalModelRow(descriptor: descriptor)
                 }
@@ -24,7 +24,7 @@ struct LocalModelsSection: View {
         }
     }
 
-    private var groupedFamilies: [(family: String, models: [LocalModelDescriptor])] {
+    private var groupedFamilies: [LocalModelFamilyGroup] {
         var order: [String] = []
         var map: [String: [LocalModelDescriptor]] = [:]
         for descriptor in LocalModelCatalog.all {
@@ -36,9 +36,14 @@ struct LocalModelsSection: View {
         }
         return order.compactMap { family in
             guard let models = map[family] else { return nil }
-            return (family, models)
+            return LocalModelFamilyGroup(id: family, models: models)
         }
     }
+}
+
+private struct LocalModelFamilyGroup: Identifiable {
+    let id: String
+    let models: [LocalModelDescriptor]
 }
 
 private struct LocalModelRow: View {
