@@ -75,6 +75,7 @@ enum QuotaVendorDetector {
         case .xAI: return .xAI
         case .kimiCode: return .kimiCode
         case .githubCopilot: return .githubCopilot
+        case .onDevice: return .unknown
         case .unsupported: return .unknown
         }
     }

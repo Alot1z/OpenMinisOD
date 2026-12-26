@@ -507,6 +507,12 @@ struct AddProviderView: View {
         Section {
             ForEach(visibleProviderTypes, id: \.self) { type in
                 Button {
+                    // [Local-on-device] No credential step: add the keyless
+                    // On-device instance right away.
+                    if type == .onDevice {
+                        saveOnDeviceInstance()
+                        return
+                    }
                     selectedType = type
                     // Only seed the label when the user hasn't typed
                     // their own. Without this guard, switching back and
@@ -1181,6 +1187,7 @@ struct AddProviderView: View {
         case .xAI: return "https://api.x.ai/v1"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .onDevice: return ""
         default: return "https://api.example.com"
         }
     }
@@ -1215,6 +1222,19 @@ struct AddProviderView: View {
         }
         store.addInstance(instance)
         isSaving = false
+        dismiss()
+    }
+
+    /// [Local-on-device] Add the On-device provider with no API key. Its models
+    /// are downloaded later from the provider detail screen.
+    private func saveOnDeviceInstance() {
+        let trimmedLabel = labelInput.trimmingCharacters(in: .whitespaces)
+        let instance = ProviderInstance(
+            label: trimmedLabel.isEmpty ? defaultLabel(for: .onDevice) : trimmedLabel,
+            providerType: .onDevice,
+            credentialType: .apiKey
+        )
+        store.addInstance(instance)
         dismiss()
     }
 
@@ -1269,6 +1289,7 @@ struct AddProviderView: View {
             // [T-copilot-provider] Same shape — the device flow lives in
             // CopilotDeviceLoginSheet so the risk notice is shown before it starts.
             case .githubCopilot: break
+            case .onDevice: break // no OAuth on-device
             case .unsupported: break // free / unsupported — no OAuth
             }
             oauthAuthTime = Date()
@@ -1304,6 +1325,8 @@ struct AddProviderView: View {
             // The GitHub token is the credential worth showing; the session
             // token is derived and rotates every ~25 minutes.
             token = ProviderKeychainHelper.loadOAuthToken(instanceId: pendingInstanceId, as: CopilotTokenStorage.self)?.githubToken
+        case .onDevice:
+            token = nil
         case .unsupported:
             token = nil // free / unsupported — no token
         }
@@ -1387,6 +1410,7 @@ struct AddProviderView: View {
         case .xAI: return AppLocalized("Sign in with xAI")
         case .kimiCode: return AppLocalized("Sign in with Kimi Code")
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
+        case .onDevice: return AppLocalized("No sign-in needed")
         case .unsupported: return AppLocalized("Sign In")
         }
     }
@@ -1403,6 +1427,7 @@ struct AddProviderView: View {
         case .xAI: return "xai-..."
         case .kimiCode: return "" // OAuth only
         case .githubCopilot: return "" // OAuth only
+        case .onDevice: return ""
         case .unsupported: return ""
         }
     }
@@ -1418,6 +1443,7 @@ struct AddProviderView: View {
         case .xAI: return "xAI (Grok)"
         case .kimiCode: return "Kimi Code"
         case .githubCopilot: return "GitHub Copilot"
+        case .onDevice: return AppLocalized("On-device")
         case .unsupported: return AppLocalized("Unsupported")
         }
     }
@@ -1448,6 +1474,8 @@ struct AddProviderView: View {
         // path and fails with no explanation.
         case .githubCopilot:
             return [.oauth]
+        case .onDevice:
+            return [.apiKey]
         case .openAIResponses, .gemini:
             return [.apiKey]
         default:
@@ -1485,6 +1513,8 @@ struct AddProviderView: View {
             // [T-copilot-provider] The risk warning belongs where the user
             // decides, not only inside the sign-in sheet.
             return AppLocalized("Unofficial integration. Using it may get your GitHub Copilot account restricted — use at your own risk.")
+        case (.onDevice, _):
+            return AppLocalized("Runs models on this iPhone. No API key.")
         case (.unsupported, _):
             return AppLocalized("This provider isn't supported in this app version.")
         }
@@ -1520,6 +1550,9 @@ struct AddProviderView: View {
         case .githubCopilot:
             Image(systemName: "chevron.left.forwardslash.chevron.right")
                 .foregroundStyle(.primary)
+        case .onDevice:
+            Image(systemName: "cpu")
+                .foregroundStyle(.teal)
         case .unsupported:
             Image(systemName: "questionmark.circle")
                 .foregroundStyle(.gray)
@@ -1537,6 +1570,7 @@ struct AddProviderView: View {
         case .xAI: return .gray
         case .kimiCode: return .indigo
         case .githubCopilot: return .primary
+        case .onDevice: return .teal
         case .unsupported: return .gray
         }
     }

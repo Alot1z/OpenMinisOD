@@ -225,25 +225,30 @@ struct ProviderInstanceDetailView: View {
             }
 
             // MARK: Credential
-            Section {
-                credentialSection(instance)
-            } header: {
-                Text("Credential")
-            } footer: {
-                // The Mac's Keychain is not "the iOS Keychain".
-                #if os(macOS)
-                Text(instance.credentialType == .apiKey
-                     ? "API key is stored securely in the Keychain."
-                     : "OAuth tokens are stored per-instance in the Keychain.")
-                #else
-                Text(instance.credentialType == .apiKey
-                     ? "API key is stored securely in the iOS Keychain."
-                     : "OAuth tokens are stored per-instance in the iOS Keychain.")
-                #endif
-            }
+            if instance.providerType == .onDevice {
+                // [Local-on-device] No API key, no OAuth, no cloud endpoint.
+                LocalModelsSection()
+            } else {
+                Section {
+                    credentialSection(instance)
+                } header: {
+                    Text("Credential")
+                } footer: {
+                    // The Mac's Keychain is not "the iOS Keychain".
+                    #if os(macOS)
+                    Text(instance.credentialType == .apiKey
+                         ? "API key is stored securely in the Keychain."
+                         : "OAuth tokens are stored per-instance in the Keychain.")
+                    #else
+                    Text(instance.credentialType == .apiKey
+                         ? "API key is stored securely in the iOS Keychain."
+                         : "OAuth tokens are stored per-instance in the iOS Keychain.")
+                    #endif
+                }
 
-            // MARK: Custom Base URL
-            customBaseURLSection(instance)
+                // MARK: Custom Base URL
+                customBaseURLSection(instance)
+            }
 
             // MARK: Network route — [T-net-ios-phase3] Settings > Network
             #if os(iOS)
@@ -650,6 +655,7 @@ struct ProviderInstanceDetailView: View {
         case .xAI: return "https://api.x.ai/v1"
         case .kimiCode: return "https://api.kimi.com/coding"
         case .githubCopilot: return CopilotConstants.apiBaseURL
+        case .onDevice: return "—"
         case .unsupported: return "—"
         }
     }
@@ -1100,6 +1106,7 @@ struct ProviderInstanceDetailView: View {
         case .xAI: return XAIOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .kimiCode: return KimiOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .githubCopilot: return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
+        case .onDevice: return false
         case .unsupported: return false // synced from newer build
         }
     }
@@ -1164,6 +1171,8 @@ struct ProviderInstanceDetailView: View {
         case .githubCopilot:
             return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
                 ? AppLocalized("Authenticated") : AppLocalized("Not authenticated")
+        case .onDevice:
+            return AppLocalized("No credential needed")
         case .unsupported:
             return AppLocalized("Unsupported in this app version")
         }
@@ -1180,6 +1189,7 @@ struct ProviderInstanceDetailView: View {
         case .xAI: return AppLocalized("Sign in with xAI")
         case .kimiCode: return AppLocalized("Sign in with Kimi Code")
         case .githubCopilot: return AppLocalized("Sign in with GitHub")
+        case .onDevice: return AppLocalized("No sign-in needed")
         case .unsupported: return AppLocalized("Sign In")
         }
     }
@@ -1196,6 +1206,7 @@ struct ProviderInstanceDetailView: View {
             case .xAI: try await XAIOAuthManager.shared.login(instanceId: instance.id)
             case .kimiCode: break // device-code flow runs in KimiDeviceLoginSheet
             case .githubCopilot: break // device-code flow runs in CopilotDeviceLoginSheet
+            case .onDevice: break
             case .unsupported: break
             }
             // [T-provider-oauth-model-discovery] Reconcile models on a
@@ -1244,6 +1255,7 @@ struct ProviderInstanceDetailView: View {
         case .xAI: XAIOAuthManager.shared.logout(instanceId: instance.id)
         case .kimiCode: KimiOAuthManager.shared.logout(instanceId: instance.id)
         case .githubCopilot: CopilotOAuthManager.shared.logout(instanceId: instance.id)
+        case .onDevice: break
         case .unsupported: break
         }
     }
@@ -1269,6 +1281,8 @@ struct ProviderInstanceDetailView: View {
             token = try? await KimiOAuthManager.shared.validAccessToken(instanceId: instance.id)
         case .githubCopilot:
             token = try? await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
+        case .onDevice:
+            token = nil
         case .unsupported:
             token = nil
         }
@@ -1289,6 +1303,7 @@ struct ProviderInstanceDetailView: View {
         case .antigravity: return "API Key..."
         case .openRouter: return "sk-or-..."
         case .openAIResponses: return "sk-..."
+        case .onDevice: return ""
         case .unsupported: return ""
         }
     }

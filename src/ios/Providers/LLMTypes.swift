@@ -895,6 +895,11 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
             supportedModalities: ProviderType.githubCopilot.defaultModality,
             supportedAuth: [.oauth]
         ),
+        // [Local-on-device] Text-only models that run on the phone itself.
+        "On-device": ModelCapabilities(
+            supportedModalities: .textOnly,
+            supportedAuth: [.apiKey]
+        ),
     ]
 
     /// Default capabilities when the provider is unknown.

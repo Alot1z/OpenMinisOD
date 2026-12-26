@@ -304,6 +304,10 @@ private struct InstanceRow: View {
             let configured: Bool
             let summary: String
             var needsReauth = false
+            // [Local-on-device] Keyless by design: show it as configured.
+            if instance.providerType == .onDevice {
+                return .init(isConfigured: true, summary: AppLocalized("On-device · No key needed"), needsReauth: false)
+            }
             switch instance.credentialType {
             case .apiKey:
                 // Single Keychain read serves BOTH the dot and the masked subtitle;
@@ -352,6 +356,7 @@ private struct InstanceRow: View {
         case .xAI: return XAIOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .kimiCode: return KimiOAuthManager.shared.isAuthenticated(instanceId: instance.id)
         case .githubCopilot: return CopilotOAuthManager.shared.isAuthenticated(instanceId: instance.id)
+        case .onDevice: return false
         case .unsupported: return false // synced from newer build
         }
     }

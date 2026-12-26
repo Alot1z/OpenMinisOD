@@ -1,0 +1,39 @@
+# BMad Method v7 project manifest
+# Installed by: npx bmad-method@7.3.0 install -d . -m method -t cursor -y --no-telemetry --copy
+bmad_version: 7.3.0
+installer: bmad-method@7.3.0
+modules:
+  - core-tools
+  - method
+agent_surface: cursor
+skill_root: .agents/skills
+lock_file: skills-lock.json
+source_repo: bmad-code-org/BMAD-METHOD
+source_commit: 2047f07bc848a1f92fa28790237092cf3d260427
+planning_root: docs/bmad
+installed_skills:
+  - bmad
+  - bmad-advanced-elicitation
+  - bmad-agent-analyst
+  - bmad-agent-architect
+  - bmad-agent-dev
+  - bmad-agent-pm
+  - bmad-agent-po
+  - bmad-agent-ux-designer
+  - bmad-brainstorming
+  - bmad-build
+  - bmad-build-auto
+  - bmad-code-review
+  - bmad-customize
+  - bmad-deep-recon
+  - bmad-distill
+  - bmad-facilitate
+  - bmad-forge-idea
+  - bmad-party-mode
+  - bmad-project-context
+  - bmad-retrospective
+  - bmad-review
+  - bmad-shard-pro
+  - bmad-walkthrough
+  - bmod-core-tools
+  - bmod-method

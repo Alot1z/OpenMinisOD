@@ -3272,6 +3272,9 @@ final class ProviderConfigStore: ObservableObject {
             // refresh right after sign-in works without any extra priming.
             let token = try await CopilotOAuthManager.shared.validSessionToken(instanceId: instance.id)
             return FetchedModelList(models: try await CopilotModelsAPI.fetchModels(sessionToken: token))
+        case (.onDevice, _):
+            // [Local-on-device] The catalog is compiled in; no network fetch.
+            return FetchedModelList(models: LocalModelCatalog.allLLMModels)
         case (.unsupported, _):
             // Synced from a newer build — can't fetch; keep whatever's stored.
             return FetchedModelList(models: [])
@@ -3438,6 +3441,8 @@ final class ProviderConfigStore: ObservableObject {
             logger.info("Third-party endpoint unreachable, nothing to fill \(instance.label) with")
         } else if instance.providerType == .githubCopilot {
             logger.info("Copilot lists per account; no catalog stands in for \(instance.label)")
+        } else if instance.providerType == .onDevice {
+            logger.info("On-device catalog is compiled in for \(instance.label)")
         } else if let baseURL {
             logger.info("models.dev fallback: matching baseURL=\(baseURL) for \(instance.label)")
             catalog = ModelsDevAPI.fetchModels(forBaseURL: baseURL)
@@ -3497,6 +3502,7 @@ final class ProviderConfigStore: ObservableObject {
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .openRouter: return "https://openrouter.ai/api"
         case .antigravity: return nil // No public base URL
+        case .onDevice: return nil // runs on the phone; no network endpoint
         case .unsupported: return nil // synced from newer build
         }
     }

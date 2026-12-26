@@ -1,14 +1,130 @@
-name: Build check
+name: Build unsigned iOS IPA
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
 
+concurrency:
+  group: ios-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  macos:
+  build-ios:
+    name: Build unsigned IPA (iOS device)
+    # Needs an Xcode with the iOS 26 SDK; macos-15 (or newer) ships Xcode 26.
     runs-on: macos-15
+    # The whole job must stay under the 6 hour limit.
+    timeout-minutes: 350
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Checkout with submodules (deps/ish, deps/proot)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select newest installed Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Selecting $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iOS" || true
+
+      - name: Install Homebrew packages (BUILDING.md)
+        run: brew install ninja llvm libarchive pkg-config go
+
+      - name: Install Meson
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --break-system-packages meson || python3 -m pip install --user meson
+          PY_BIN="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+          echo "$HOME/Library/Python/${PY_BIN}/bin" >> "$GITHUB_PATH"
+          meson --version
+
+      - name: Install Metal Toolchain
+        run: |
+          # FFmpeg's configure drops the Metal-backed filter when this is
+          # missing. The command can fail when the component is already there,
+          # so the build continues either way.
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun -sdk iphoneos metal --version || true
+
+      - name: Copy build-time customization templates
+        run: |
+          set -euo pipefail
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+          cp src/android/app/provider-customization.properties.example \
+             src/android/app/provider-customization.properties
+
+      - name: Compute native dependency cache key
+        id: native-key
+        run: |
+          set -euo pipefail
+          SUB_SHA="$(git submodule status | awk '{print $1}' | tr '\n' '-')"
+          echo "sha=$SUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Cache native dependency outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lame-3.100
+            deps/lame-build
+            deps/ffmpeg-6.1.2
+            deps/frameworks
+            deps/libs
+            deps/include
+            deps/resources
+            deps/.cache
+            deps/ish/build-ios
+            deps/build/rclone
+          key: ios-native-${{ runner.os }}-${{ steps.native-key.outputs.sha }}-${{ hashFiles('deps/build_lame.sh', 'deps/build_ffmpeg.sh', 'deps/build_ish.sh', 'deps/prepare_alpine_rootfs.sh', 'deps/build_rclone_ios.sh') }}
+
+      - name: Build native dependencies (order from BUILDING.md)
+        run: |
+          set -euo pipefail
+          chmod +x deps/*.sh
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+
+      - name: Build Minis app (unsigned, generic iOS device)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Minis.app' | head -1)"
+          if [ ! -d "$APP" ]; then
+            echo "Minis.app not found" >&2
+            exit 1
+          fi
+          rm -rf Payload OpenMinisOD-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry OpenMinisOD-unsigned.ipa Payload
+          ls -lh OpenMinisOD-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMinisOD-unsigned-ipa
+          path: OpenMinisOD-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

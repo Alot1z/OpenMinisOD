@@ -91,6 +91,9 @@ enum ProviderMigration {
             case .githubCopilot:
                 // [T-copilot-provider] Also new — never had a singleton token.
                 break
+            case .onDevice:
+                // [Local-on-device] No OAuth, no credential to migrate.
+                break
             case .unsupported:
                 break
             }

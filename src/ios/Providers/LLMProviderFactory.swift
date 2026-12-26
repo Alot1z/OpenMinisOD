@@ -78,6 +78,8 @@ enum LLMProviderFactory {
             return openCode(makeKimiProvider(instance: instance, model: entry.model))
         case .githubCopilot:
             return openCode(makeCopilotProvider(instance: instance, model: entry.model))
+        case .onDevice:
+            return LocalProvider(model: entry.model)
         case .unsupported:
             throw FactoryError.voiceOnlyProvider
         }
