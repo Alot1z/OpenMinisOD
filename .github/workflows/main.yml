@@ -91,28 +91,147 @@ jobs:
           } >> build/reports/toolchain-report.md
           swift --version
 
-      - name: Install Homebrew packages (BUILDING.md)
+      # Homebrew has no macOS x86_64 bottles for ninja, llvm, libarchive or
+      # pkg-config on the Intel image, so brew install there compiles from
+      # source (LLVM ran for more than two hours before cancellation). On Intel
+      # use the tools that ship with the image; on arm64 use bottle-only mode.
+      - name: Install build tools (bottle or preinstalled only)
+        timeout-minutes: 20
         run: |
           set -euo pipefail
-          brew install ninja llvm libarchive pkg-config
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew_install_bottle_only() {
+            local log
+            log="$(mktemp)"
+            if ! timeout 600 brew install --force-bottle "$@" >"$log" 2>&1; then
+              cat "$log"
+              if grep -qiE "building from source|No bottle available" "$log"; then
+                echo "::error::Refusing a source build: bottle-only install failed for: $*"
+              else
+                echo "::error::Bottle-only Homebrew install failed for: $*"
+              fi
+              exit 1
+            fi
+            cat "$log"
+            if grep -qiE "building from source" "$log"; then
+              echo "::error::Guard: Homebrew began a source build for: $*"
+              exit 1
+            fi
+          }
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew_install_bottle_only ninja llvm libarchive pkg-config
+          else
+            # The macos-15-intel image ships ninja, pkgconf and Homebrew
+            # LLVM 18.1.8 (clang + ld.lld) at /usr/local/opt/llvm@18.
+            command -v ninja >/dev/null \
+              || { echo "::error::ninja is not preinstalled on $(uname -m); refusing a source build"; exit 1; }
+            if ! command -v pkg-config >/dev/null; then
+              command -v pkgconf >/dev/null \
+                || { echo "::error::pkg-config/pkgconf is not preinstalled"; exit 1; }
+              mkdir -p "$RUNNER_TEMP/pkgconf-bin"
+              ln -sf "$(command -v pkgconf)" "$RUNNER_TEMP/pkgconf-bin/pkg-config"
+              echo "$RUNNER_TEMP/pkgconf-bin" >> "$GITHUB_PATH"
+            fi
+            LLVM_PREFIX="$(brew --prefix llvm@18 2>/dev/null || true)"
+            [ -x "$LLVM_PREFIX/bin/clang" ] || LLVM_PREFIX="/usr/local/opt/llvm@18"
+            test -x "$LLVM_PREFIX/bin/clang" \
+              || { echo "::error::Preinstalled LLVM clang not found at $LLVM_PREFIX/bin/clang"; exit 1; }
+            test -x "$LLVM_PREFIX/bin/ld.lld" \
+              || { echo "::error::Preinstalled LLVM ld.lld not found at $LLVM_PREFIX/bin/ld.lld"; exit 1; }
+            # deps/build_ish.sh and the VDSO meson file probe /usr/local/opt/llvm.
+            if [ ! -e /usr/local/opt/llvm ]; then
+              ln -sfn "$LLVM_PREFIX" /usr/local/opt/llvm 2>/dev/null \
+                || sudo ln -sfn "$LLVM_PREFIX" /usr/local/opt/llvm
+            fi
+          fi
           GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
           if [ "$GO_VERSION" != "1.25.5" ]; then
             echo "::error::Go 1.25.5 is required for deps/rclone-mobile (go.mod), found $GO_VERSION"
             exit 1
           fi
           {
-            echo "## Homebrew packages and build tools"
-            brew list --versions ninja llvm libarchive pkg-config
+            echo "## Build tools"
+            echo "- Host architecture: $(uname -m)"
+            echo "- ninja: $(ninja --version)"
+            echo "- pkg-config: $(pkg-config --version 2>/dev/null || pkgconf --version)"
             echo "- Go: $(go version)"
+            echo "- Homebrew formula versions: $(brew list --versions ninja llvm libarchive pkg-config 2>/dev/null | paste -sd ';' - || true)"
           } | tee -a build/reports/toolchain-report.md
 
-      - name: Expose Homebrew LLVM linker for iSH VDSO
+      # libarchive has no Intel macOS bottle. It is small, so build the pinned
+      # release tarball (SHA-256 checked) when the image does not already have it.
+      - name: Provide libarchive for fakefsify (pinned tarball on Intel)
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          LLVM_PREFIX="$(brew --prefix llvm)"
-          if [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
-            brew install lld
-            LLVM_PREFIX="$(brew --prefix lld)"
+          if [ -f /opt/homebrew/opt/libarchive/lib/libarchive.dylib ] \
+            || [ -f /usr/local/opt/libarchive/lib/libarchive.dylib ] \
+            || brew list --versions libarchive >/dev/null 2>&1; then
+            echo "libarchive already installed"
+            exit 0
+          fi
+          VERSION="3.8.12"
+          SHA256="eee4c0cd98fd69ca77fa1d8aaca8fc5ecbb93551f3f577ab4fa81cee86faa950"
+          PREFIX="/usr/local/opt/libarchive"
+          WORK="$RUNNER_TEMP/libarchive-build"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          START="$(date +%s)"
+          curl -fsSL -o "$WORK/libarchive.tar.xz" \
+            "https://github.com/libarchive/libarchive/releases/download/v${VERSION}/libarchive-${VERSION}.tar.xz"
+          ACTUAL="$(shasum -a 256 "$WORK/libarchive.tar.xz" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$SHA256" ]; then
+            echo "::error::libarchive tarball SHA-256 mismatch: $ACTUAL"
+            exit 1
+          fi
+          tar -xJf "$WORK/libarchive.tar.xz" -C "$WORK"
+          if ! mkdir -p "$PREFIX" 2>/dev/null; then
+            sudo mkdir -p "$PREFIX"
+            sudo chown -R "$(whoami)" "$PREFIX"
+          fi
+          cmake -S "$WORK/libarchive-${VERSION}" -B "$WORK/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DENABLE_ZLIB=ON \
+            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF \
+            -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
+            -DENABLE_OPENSSL=OFF -DENABLE_MD=OFF -DENABLE_LIBB2=OFF \
+            -DENABLE_LIBXML2=OFF -DENABLE_BSDXML=OFF -DENABLE_EXPAT=OFF \
+            -DENABLE_LZ4=OFF -DENABLE_ZSTD=OFF -DENABLE_LZMA=OFF \
+            -DENABLE_BZip2=OFF -DENABLE_ICONV=OFF -DENABLE_PCREPOSIX=OFF \
+            -DENABLE_PCRE2POSIX=OFF -DENABLE_NETTLE=OFF -DENABLE_MBEDTLS=OFF
+          cmake --build "$WORK/build" -j "$(sysctl -n hw.ncpu)"
+          cmake --build "$WORK/build" --target install
+          test -f "$PREFIX/lib/libarchive.dylib" \
+            || { echo "::error::libarchive.dylib missing after install"; exit 1; }
+          ELAPSED="$(( $(date +%s) - START ))"
+          echo "libarchive ${VERSION} built from pinned tarball in ${ELAPSED}s"
+          {
+            echo "## libarchive (fakefsify)"
+            echo "- version: ${VERSION} (pinned tarball SHA-256 verified)"
+            echo "- prefix: ${PREFIX}"
+            echo "- build time: ${ELAPSED}s"
+            echo
+          } >> build/reports/toolchain-report.md
+
+      - name: Expose LLVM linker for iSH VDSO
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          LLVM_PREFIX=""
+          for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
+                      /usr/local/opt/llvm /opt/homebrew/opt/llvm \
+                      "$(brew --prefix llvm@18 2>/dev/null || true)" \
+                      /usr/local/opt/llvm@18 /opt/homebrew/opt/llvm@18; do
+            if [ -n "$cand" ] && [ -x "$cand/bin/ld.lld" ]; then
+              LLVM_PREFIX="$cand"
+              break
+            fi
+          done
+          if [ -z "$LLVM_PREFIX" ]; then
+            echo "::error::No prebuilt LLVM ld.lld found; refusing a Homebrew source build"
+            exit 1
           fi
           LINKER_BIN="$RUNNER_TEMP/llvm-linker-bin"
           mkdir -p "$LINKER_BIN"
@@ -122,6 +241,8 @@ jobs:
           echo "$LINKER_BIN" >> "$GITHUB_PATH"
           {
             echo "## LLVM linker (iSH VDSO uses clang -fuse-ld=lld)"
+            echo "- LLVM prefix: $LLVM_PREFIX"
+            echo "- clang: $("$LLVM_PREFIX/bin/clang" --version 2>&1 | head -n 1)"
             echo "- lld: $("$LINKER_BIN/ld.lld" --version | head -n 1)"
             echo
           } | tee -a build/reports/toolchain-report.md
@@ -174,8 +295,8 @@ jobs:
             go version
             meson --version
             ninja --version
-            brew list --versions ninja llvm libarchive pkg-config
-            brew list --versions lld 2>/dev/null || true
+            (brew list --versions ninja llvm libarchive pkg-config 2>/dev/null || true)
+            (brew list --versions lld 2>/dev/null || true)
             command -v ld.lld
             ld.lld --version | head -1
             xcrun --sdk iphoneos metal --version | head -1
@@ -184,6 +305,7 @@ jobs:
           KEY="ios-native-${{ runner.os }}-${{ runner.arch }}-sub-${SUB_SHA}-xcode-${XCODE_ID}-ios-sdk-${SDK_ID}-tools-${TOOL_HASH}"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
           echo "Native cache key base: $KEY"
+          echo "Native cache toolchain inputs: $TOOL_ID"
 
       - name: Cache native dependency outputs
         uses: actions/cache@v4

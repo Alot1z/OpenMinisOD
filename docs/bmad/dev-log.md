@@ -368,6 +368,31 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   `ld.lld --version | head -1` inside the toolchain hash, so a linker change
   cannot reuse native outputs built with a different linker.
 
+- Run 51956734135 (job 160640652257) on `macos-15-intel`, commit `0ab1e17`,
+  started at 13:50:05 UTC. Steps 1-5 passed (runner acquired, Go 1.25.5,
+  Xcode 26.2 and iOS SDK 26.2 assertions). Step 6 "Install Homebrew packages"
+  stayed on `brew install ninja llvm libarchive pkg-config` from 13:51:16 to
+  15:51:34 UTC (2 h 00 m) and was cancelled. Cause: Homebrew has no macOS
+  x86_64 bottles for these formulas (formula API lists only arm64 macOS and
+  x86_64 Linux bottles), so Homebrew compiled LLVM from source on Intel.
+
+### Source-build fix on the Intel runner
+- Homebrew step now runs bottle-only on arm64 (`--force-bottle`,
+  `HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1`, 600 s timeout
+  per install, fails if output shows a source build) and has a 20 minute step
+  timeout. On Intel it installs nothing through Homebrew: it verifies the
+  preinstalled ninja, pkgconf and Homebrew LLVM 18.1.8 at
+  `/usr/local/opt/llvm@18` (readme lists clang; the Homebrew llvm@18 formula
+  builds `lld` and tests `-fuse-ld=lld`), and links `/usr/local/opt/llvm` to
+  it so `deps/build_ish.sh` finds the LLVM clang.
+- `ld.lld` is found from the existing LLVM prefix (no `brew install lld`) and
+  exposed on `GITHUB_PATH` through `$RUNNER_TEMP/llvm-linker-bin`; its path and
+  version stay in the native cache key.
+- libarchive has no Intel bottle either, so when it is absent the workflow
+  builds the pinned libarchive 3.8.12 tarball with a SHA-256 check
+  (`eee4c0cd...`), shared library only, into `/usr/local/opt/libarchive`, in a
+  15 minute step. All optional codecs/crypto are off except zlib.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
