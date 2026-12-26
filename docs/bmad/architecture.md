@@ -154,11 +154,32 @@ checkout (submodules: recursive)
  -> cp Minis.app Payload/ ; zip -qry OpenMinisOD-unsigned.ipa Payload
  -> release tag: v0.1-ondevice-$(date -u +%Y%m%d)
  -> actions/upload-artifact@v4 name OpenMinisOD-unsigned-ipa
- -> softprops/action-gh-release@v2 (main or tag only) attaches the IPA
+ -> scripts/validate_unsigned_ipa.py (fails run on any failure)
+ -> softprops/action-gh-release@v2 (main or tag only) attaches the IPA + sha256
 ```
 
 The release step needs `permissions: contents: write` and uses
 `secrets.GITHUB_TOKEN`. A manual run on a branch skips it.
+
+### Release and validation pipeline details (G1-G3 pass)
+
+- Runner: GitHub-hosted `macos-15` arm64, pinned `/Applications/Xcode_26.2.app`
+  with the iOS 26.2 SDK (fail if missing or wrong SDK).
+- App deployment target is iOS 16.4 because LlamaSwift 3.2.0 needs iOS 16.4+.
+- Native cache key includes recursive submodule SHAs, Xcode and SDK versions,
+  a hash of installed toolchain versions, the dependency scripts, the FFmpeg
+  patch and `deps/rclone-mobile`.
+- The workflow records `xcodebuild -showBuildSettings` for scheme `Minis`,
+  configuration `Release`, generic iOS device, `CODE_SIGNING_ALLOWED=NO`, and
+  checks deployment target, arm64, `iphoneos`, SDK root and bundle id.
+- After the build, `Payload/Minis.app` is copied whole and zipped into
+  `OpenMinisOD-unsigned.ipa`. `scripts/validate_unsigned_ipa.py` checks the zip,
+  bundle layout, Info.plists, arm64 device binaries, extensions, expected
+  frameworks, dylib dependencies, entitlement inventory and unsigned state.
+  Any failed check fails the run.
+- Artifacts: `OpenMinisOD-unsigned-ipa` (IPA, `.sha256`, validation report,
+  file listing, xcodebuild log, toolchain report, native artifacts, build
+  settings) and `build-logs`.
 
 - `timeout-minutes: 350` keeps the job under the 6-hour limit.
 - `set -euo pipefail` + `tee` keeps `xcodebuild`'s failure status.
