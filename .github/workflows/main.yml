@@ -199,12 +199,18 @@ jobs:
             echo "==> Running $script (log: $log)"
             if ! "$script" 2>&1 | tee "$log"; then
               echo "::error::Native build script failed: $script"
-              grep -E "error:|fatal error:|Undefined symbols|ninja: build stopped|ld: |No such file|not found" "$log" | tail -n 5 | while IFS= read -r line; do
-                echo "::error::$(printf '%s' "$line" | cut -c1-800)"
-              done
-              tail -n 4 "$log" | while IFS= read -r line; do
-                echo "::error::tail: $(printf '%s' "$line" | cut -c1-800)"
-              done
+              ERRS="$(grep -E "error:|fatal|undefined:|cannot |failed|FAIL|go: |clang: |ld: |xcodebuild: error|No such file|not found|invalid" "$log" | tail -n 4 || true)"
+              if [ -n "$ERRS" ]; then
+                printf '%s\n' "$ERRS" | while IFS= read -r line; do
+                  echo "::error::match: $(printf '%s' "$line" | cut -c1-800)"
+                done
+              fi
+              TAIL="$(tail -n 5 "$log" || true)"
+              if [ -n "$TAIL" ]; then
+                printf '%s\n' "$TAIL" | while IFS= read -r line; do
+                  echo "::error::tail: $(printf '%s' "$line" | cut -c1-800)"
+                done
+              fi
               exit 1
             fi
           done

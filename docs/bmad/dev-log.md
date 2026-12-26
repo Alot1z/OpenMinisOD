@@ -273,6 +273,17 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   from 10:58:54 and was cancelled at 11:14:29 UTC without a runner (capacity).
   The ld.lld fix has not executed yet.
 
+- Push `ec73fa8` -> run 51939726319 acquired a runner at 11:20:46 UTC and ran
+  to 11:25:58 in "Build native dependencies". The new ld.lld step passed.
+  `build_lame.sh`, `build_ffmpeg.sh`, `build_ish.sh` and
+  `prepare_alpine_rootfs.sh` all passed; the failure is now
+  `./deps/build_rclone_ios.sh`.
+- The improved annotation block did not print its grep/tail lines because
+  `set -o pipefail` made an empty `grep` match abort the failure block before
+  the tail lines. Fixed by capturing `grep`/`tail` output with `|| true`
+  first. Note `build_rclone_ios.sh` builds a device and a simulator slice
+  (`GOOS=ios GOARCH=arm64`, `go 1.25.5` in go.mod, rclone v1.75.0).
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
