@@ -235,7 +235,13 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   step. Job page: "Internal server error", "The job was not acquired by Runner
   of type hosted even after multiple attempts", macOS arm64 capacity notice.
   This is the same infrastructure failure as run 51924660139 (15 min queue).
-- Retries: push trigger on each retry; at most two retries per the brief.
+- Push `3686db8` -> run 51930841138 got a runner at 10:03:44 UTC and ran
+  steps until 10:08:27, then failed at "Build native dependencies (order from
+  BUILDING.md)" with exit code 1 (annotation only says exit code 1; logs need
+  sign-in). Per-script log capture plus error annotations were added in
+  `c16e4df` so the next run reports which script failed and its last lines.
+- Push `c16e4df` -> run 51932832646 cancelled at 10:26:55 without a step:
+  same "job was not acquired by Runner of type hosted" capacity error.
 
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
