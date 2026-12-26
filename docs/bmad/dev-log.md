@@ -288,6 +288,11 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   was cancelled at 11:43:46 UTC without a runner (capacity). No step ran; the
   rclone error diagnostics are still pending.
 
+- Push `5e9533c` -> run 51942881327 queued from 11:44:05 and cancelled at
+  11:59:44 UTC without a runner (capacity). Second queue cancellation in a
+  row on `macos-26`; runner label switched back to `macos-15` (same Xcode 26.2
+  and iOS 26.2 SDK). Neither `3fc8684` nor `5e9533c` has executed yet.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
