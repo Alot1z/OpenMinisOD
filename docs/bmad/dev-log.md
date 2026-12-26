@@ -318,6 +318,10 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
 - Push `61ffc28` -> run 51949078179 queued from 12:40:24 and cancelled at
   12:56:02 UTC without a runner (capacity). No step ran.
 
+- Push `f960dc3` -> run 51950820407 queued from 12:56:21 and cancelled at
+  13:12:01 UTC without a runner (capacity). No step ran; the Go 1.25.5 pin
+  (`63c00c0`) is still unexecuted.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
