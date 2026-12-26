@@ -397,3 +397,53 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
   compile/link error from the log.
+
+## IPA-SAFE-001: arm64 runner and integrity pins (commit 02e5089)
+- Commit 02e5089 on feat/on-device-unsigned-ipa moves build-ios to
+  runs-on: macos-15 (arm64) and adapts tools to /opt/homebrew: preinstalled
+  ninja, pkgconf, Homebrew LLVM; links the default llvm prefix to the
+  installed LLVM; exposes ld.lld at $RUNNER_TEMP/llvm-linker-bin on
+  GITHUB_PATH; the native cache key keeps the lld path and version.
+- Install step keeps the 20-minute timeout, --force-bottle, 600 s per install,
+  HOMEBREW_NO_AUTO_UPDATE=1 and the fail-fast source-build guard. libarchive
+  keeps the 15-minute timeout and the pinned 3.8.12 tarball
+  (SHA-256 eee4c0cd98fd69ca77fa1d8aaca8fc5ecbb93551f3f577ab4fa81cee86faa950)
+  and tries an arm64 bottle first.
+- Pins: meson==1.13.1 (version check after install). LAME 3.100 tarball
+  SHA-256 ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e;
+  FFmpeg 6.1.2 tar.xz SHA-256
+  3b624649725ecdc565c903ca6643d41f33bd49239922e45c9b1442c63dca4e38;
+  Alpine 3.21.0 aarch64 minirootfs SHA-256
+  f31202c4070c4ef7de9e157e1bd01cb4da3a2150035d74ea5372c5e86f1efac1.
+  Each build script verifies the hash and fails with expected and got values;
+  the downloaded release files matched these hashes in this session.
+- Actions pinned to commit SHAs: checkout 11d5960a326750d5838078e36cf38b85af677262;
+  setup-go 40f1582b2485089dde7abd97c1529aa768e1baff;
+  cache 0057852bfaa89a56745cba8c7296529d2fc39830;
+  upload-artifact ea165f8d65b6e75b540449e92b4886f43607fa02;
+  download-artifact d3f86a106a0bac45b974a628896c90dbdf5c8093;
+  action-gh-release 3bb12739c298aeb8a4eeaf626c5b8d85266b0e65.
+  Top-level permissions are contents: read. Only the separate release job
+  (needs build-ios, main/tags only, ubuntu-latest) has contents: write, so a
+  feature-branch run creates no Release.
+- On-device models: LocalModelDescriptor now requires sha256. All 11 GGUF
+  entries carry the SHA-256 of their Hugging Face LFS object; the Apple
+  system model stays nil and is never downloaded. LocalModelManager verifies
+  the chunked SHA-256 after download and before moving the file, deletes the
+  temp file and sets an error with expected and got hash on mismatch.
+  verifiedInstalledURL checks the installed file before the engine loads,
+  deletes it and throws modelChecksumMismatch(displayName, expected, got).
+  Offered models and providers are unchanged.
+- Verification done locally: YAML parses; all workflow run blocks pass
+  bash -n; the three shell scripts pass bash -n; Swift files were not compiled
+  (no Swift toolchain in the cloud workspace).
+- Push run 51982129753 (event push, commit 02e5089) queued from 17:24:07 and
+  its job was cancelled at 17:39:48 UTC without a runner (runner_id 0, zero
+  steps). Manual workflow_dispatch run 51984122241 (run 24) queued and was
+  cancelled after about 15 minutes, again without a runner. Both job pages
+  showed: The job was not acquired by Runner of type hosted even after
+  multiple attempts; and: Due to capacity constraints, jobs targeting macOS
+  arm64 runners may experience longer queue times.
+- No runner was assigned, no step ran, no artifact exists and no Release was
+  created. Part 4 (completed run, IPA artifact and SHA-256) is BLOCKED on
+  GitHub-hosted macOS arm64 capacity; code and pins are pushed in 02e5089.
