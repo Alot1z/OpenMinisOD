@@ -10,7 +10,7 @@ on:
 jobs:
   probe:
     name: Probe macOS runner
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 5
     steps:
       - name: Print host information
