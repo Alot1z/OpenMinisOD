@@ -298,6 +298,20 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   cancellation in a row; the rclone diagnostics and Xcode build have still
   not run.
 
+- Push `0355785` -> run 51946382998 got a runner at 12:16:19 UTC and failed
+  at 12:22:14 in "Build native dependencies" at `./deps/build_rclone_ios.sh`
+  with (annotations now showing the error lines):
+  `# github.com/go-json-experiment/json`,
+  `alias.go:618:21: undefined: json.SkipFunc`,
+  `alias.go:957:14: undefined: json.DiscardUnknownMembers`.
+- Root cause: `deps/rclone-mobile/go.mod` pins `go 1.25.5`, but the workflow
+  installed the latest Homebrew Go (newer than 1.25), whose standard library
+  does not provide the json symbols this pinned `go-json-experiment/json`
+  snapshot aliases. Fix: removed `go` from the Homebrew install and added
+  `actions/setup-go@v5` with `go-version: '1.25.5'` (`cache: false`); the
+  workflow now requires exactly `go1.25.5` for the native build. Native
+  cache key includes `go version` and no longer lists brew `go`.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real

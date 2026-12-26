@@ -32,6 +32,12 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Go 1.25.5 for rclone-mobile
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          cache: false
+
       - name: Print trigger and host information
         run: |
           set -euo pipefail
@@ -85,15 +91,15 @@ jobs:
       - name: Install Homebrew packages (BUILDING.md)
         run: |
           set -euo pipefail
-          brew install ninja llvm libarchive pkg-config go
+          brew install ninja llvm libarchive pkg-config
           GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
-          if [ "$(printf '%s\n%s\n' '1.25' "$GO_VERSION" | sort -V | head -1)" != "1.25" ]; then
-            echo "::error::Go 1.25+ is required, found $GO_VERSION"
+          if [ "$GO_VERSION" != "1.25.5" ]; then
+            echo "::error::Go 1.25.5 is required for deps/rclone-mobile (go.mod), found $GO_VERSION"
             exit 1
           fi
           {
             echo "## Homebrew packages and build tools"
-            brew list --versions ninja llvm libarchive pkg-config go
+            brew list --versions ninja llvm libarchive pkg-config
             echo "- Go: $(go version)"
           } | tee -a build/reports/toolchain-report.md
 
@@ -165,7 +171,7 @@ jobs:
             go version
             meson --version
             ninja --version
-            brew list --versions ninja llvm libarchive pkg-config go
+            brew list --versions ninja llvm libarchive pkg-config
             xcrun --sdk iphoneos metal --version | head -1
           } 2>&1 | tr '\n' ';' )"
           TOOL_HASH="$(printf '%s' "$TOOL_ID" | shasum -a 256 | awk '{print $1}' | cut -c1-16)"
