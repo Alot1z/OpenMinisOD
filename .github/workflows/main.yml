@@ -528,6 +528,69 @@ jobs:
             --config "Release" \
             --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
 
+      - name: Write build provenance
+        run: |
+          set -euo pipefail
+          mkdir -p build/reports dist
+          IPA="dist/OpenMinisOD-unsigned.ipa"
+          IPA_SHA="$(shasum -a 256 "$IPA" | awk '{print $1}')"
+          SIDECAR_SHA="$(awk '{print $1}' dist/OpenMinisOD-unsigned.ipa.sha256)"
+          if [ "$IPA_SHA" != "$SIDECAR_SHA" ]; then
+            echo "::error::Artifact SHA-256 does not match dist/OpenMinisOD-unsigned.ipa.sha256"
+            exit 1
+          fi
+          RESOLVED="src/ios/Minis.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          if [ ! -f "$RESOLVED" ]; then
+            RESOLVED="$(find src/ios build -name Package.resolved -type f 2>/dev/null | head -1 || true)"
+          fi
+          PROV="build/reports/BUILD-PROVENANCE.md"
+          {
+            echo "# Build provenance"
+            echo
+            echo "- Source commit: $(git rev-parse HEAD)"
+            echo "- Source commit (workflow): ${GITHUB_SHA}"
+            echo "- Workflow run id: ${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT:-1})"
+            echo "- Trigger: ${GITHUB_EVENT_NAME:-unknown} on ${GITHUB_REF:-unknown}"
+            echo "- Runner OS: $(uname -s) $(sw_vers -productVersion) ($(uname -m))"
+            echo "- Xcode: $(xcodebuild -version | paste -sd ' ' -)"
+            echo "- iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "- Artifact: OpenMinisOD-unsigned.ipa"
+            echo "- Artifact SHA-256: ${IPA_SHA}"
+            echo
+            if [ -n "$RESOLVED" ] && [ -f "$RESOLVED" ]; then
+              echo "## Resolved Swift packages"
+              echo
+              python3 - "$RESOLVED" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              d = json.load(f)
+          for p in d.get("pins", []):
+              st = p.get("state", {})
+              name = p.get("identity") or p.get("package") or "unknown"
+              ver = st.get("version") or st.get("branch") or "(no version)"
+              rev = st.get("revision") or ""
+              extra = " revision " + rev if rev else ""
+              print("- " + name + ": " + ver + extra)
+          PY
+            else
+              echo "## Declared Swift package pins"
+              echo
+              echo "Package.resolved was not found; listing XCRemoteSwiftPackageReference entries from project.pbxproj."
+              echo
+              python3 - <<'PY'
+          import re
+          with open("src/ios/Minis.xcodeproj/project.pbxproj", encoding="utf-8") as f:
+              t = f.read()
+          sec = t.split("/* Begin XCRemoteSwiftPackageReference section */", 1)[-1].split("/* End XCRemoteSwiftPackageReference section */", 1)[0]
+          for m in re.finditer(r'repositoryURL = "([^"]+)";\s*requirement = \{([^}]*)\};', sec):
+              print("- " + m.group(1) + ": " + " ".join(m.group(2).split()))
+          PY
+            fi
+          } > "$PROV"
+          cp "$PROV" dist/BUILD-PROVENANCE.md
+          cat "$PROV" >> "$GITHUB_STEP_SUMMARY"
+          cat "$PROV"
+
       - name: Report failure details as annotations
         if: failure()
         run: |
@@ -565,6 +628,7 @@ jobs:
             dist/OpenMinisOD-unsigned.ipa
             dist/OpenMinisOD-unsigned.ipa.sha256
             dist/IPA-VALIDATION-REPORT.md
+            dist/BUILD-PROVENANCE.md
             dist/IPA-FILE-LISTING.txt
             dist/xcodebuild.log
             dist/toolchain-report.md

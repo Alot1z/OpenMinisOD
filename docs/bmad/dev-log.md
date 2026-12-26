@@ -447,3 +447,31 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
 - No runner was assigned, no step ran, no artifact exists and no Release was
   created. Part 4 (completed run, IPA artifact and SHA-256) is BLOCKED on
   GitHub-hosted macOS arm64 capacity; code and pins are pushed in 02e5089.
+
+## IPA-SAFE-002: local pins, provenance and permission review (no runner)
+- Swift package pins in src/ios/Minis.xcodeproj/project.pbxproj:
+  RealTimeCutVADLibrary upToNextMajorVersion 1.0.0 -> exactVersion 1.0.14;
+  swift-cmark upToNextMajorVersion 0.4.0 -> exactVersion 0.9.0;
+  SwiftMath upToNextMajorVersion 1.7.3 -> exactVersion 1.8.1. SwiftAnthropic
+  (exactVersion 2.2.0) and llama.swift (exactVersion 3.2.0) are unchanged.
+  The tags exist upstream; all five references are now exactVersion.
+- Package.resolved was not added: the cloud workspace has no Xcode, Swift or
+  SwiftPM toolchain, so a trustworthy resolved file cannot be produced here.
+  The pbxproj pins are the committed pin; a real Mac build can generate and
+  commit Package.resolved after resolving.
+- Workflow step Write build provenance (after IPA validation) writes the
+  source commit, resolved Swift package list (Package.resolved when present,
+  else the declared pbxproj pins), runner OS and architecture, Xcode version,
+  iOS SDK version, workflow run id and artifact SHA-256 into
+  build/reports/BUILD-PROVENANCE.md, dist/BUILD-PROVENANCE.md and
+  GITHUB_STEP_SUMMARY. It checks the artifact hash against the .sha256 sidecar.
+  dist/BUILD-PROVENANCE.md is in the OpenMinisOD-unsigned-ipa upload artifact.
+  The step reads no secrets or tokens.
+- docs/bmad/permission-review.md reviews all 21 usage descriptions in
+  src/ios/Info.plist, plus background modes, ATS, Bonjour, NFC identifiers and
+  entitlements. No keys were removed; upstream owns Info.plist.
+- Local checks passed: YAML parse, bash -n for every workflow run block, plist
+  parse for the four Info.plist files and four entitlements files, pin grep
+  (5 exactVersion, 0 upToNextMajorVersion), tag proof with git ls-remote, and
+  a local dry run of the provenance step for both the Package.resolved and
+  fallback pin paths. No workflow was dispatched and no build was run.
