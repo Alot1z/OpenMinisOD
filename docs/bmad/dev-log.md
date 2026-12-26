@@ -284,6 +284,10 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   first. Note `build_rclone_ios.sh` builds a device and a simulator slice
   (`GOOS=ios GOARCH=arm64`, `go 1.25.5` in go.mod, rclone v1.75.0).
 
+- Push `3fc8684` (annotation fix) -> run 51941151822 queued from 11:28:04 and
+  was cancelled at 11:43:46 UTC without a runner (capacity). No step ran; the
+  rclone error diagnostics are still pending.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
