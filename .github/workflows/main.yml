@@ -172,11 +172,18 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x deps/*.sh
-          ./deps/build_lame.sh
-          ./deps/build_ffmpeg.sh
-          ./deps/build_ish.sh
-          ./deps/prepare_alpine_rootfs.sh
-          ./deps/build_rclone_ios.sh
+          mkdir -p build/reports
+          for script in ./deps/build_lame.sh ./deps/build_ffmpeg.sh ./deps/build_ish.sh ./deps/prepare_alpine_rootfs.sh ./deps/build_rclone_ios.sh; do
+            log="build/reports/native-$(basename "$script" .sh).log"
+            echo "==> Running $script (log: $log)"
+            if ! "$script" 2>&1 | tee "$log"; then
+              echo "::error::Native build script failed: $script"
+              tail -n 10 "$log" | while IFS= read -r line; do
+                echo "::error::$(printf '%s' "$line" | cut -c1-800)"
+              done
+              exit 1
+            fi
+          done
 
       - name: Report native artifacts (architecture and size)
         run: |
@@ -310,6 +317,24 @@ jobs:
           TAG="v0.1-ondevice-$(date -u +%Y%m%d)"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Release tag (main or tags only): $TAG"
+
+      - name: Report failure details as annotations
+        if: failure()
+        run: |
+          set -uo pipefail
+          echo "::error::Workflow failed: trigger=${{ github.event_name }} ref=${{ github.ref }} commit=${{ github.sha }}"
+          if [ -f build/xcodebuild.log ]; then
+            grep -nE "error:|fatal error:|Undefined symbols|ld: |BUILD FAILED|The following build commands failed|Command PhaseScriptExecution failed" build/xcodebuild.log | tail -8 | while IFS= read -r line; do
+              echo "::error::$(printf '%s' "$line" | cut -c1-800)"
+            done
+          else
+            echo "::error::build/xcodebuild.log is missing; failure happened before the xcodebuild step or that step did not run"
+          fi
+          if [ -f dist/IPA-VALIDATION-REPORT.md ]; then
+            grep -E "^\\| FAIL" dist/IPA-VALIDATION-REPORT.md | head -8 | while IFS= read -r line; do
+              echo "::error::IPA validation: $(printf '%s' "$line" | cut -c1-800)"
+            done
+          fi
 
       - name: Upload build logs and reports
         if: always()

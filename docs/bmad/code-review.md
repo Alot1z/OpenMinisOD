@@ -113,3 +113,50 @@ provider detail/list views, config store seed, workflow, docs).
    API; it uses the same JSON text protocol as GGUF.
 6. **Model downloads** use a foreground URLSession with no background or
    resume support. Large files need a stable connection.
+
+## Third review pass (G1-G3)
+
+Scope: configuration audit, workflow rewrite, validator script, and the small
+Swift fix in `LocalModelsView`.
+
+### Findings and fixes
+1. **Blocking app/package mismatch.** The Minis app target was iOS 16.0 while
+   LlamaSwift 3.2.0 requires iOS 16.4+ (verified in its `Package.swift`, the
+   XCFramework checksum, framework `MinimumOSVersion 16.4` and Mach-O
+   `minos 16.4`). Fixed the three Minis app configs to 16.4; no extension or
+   project-level value changed.
+2. **Tuple key path in SwiftUI.** `LocalModelsView` used
+   `ForEach(groupedFamilies, id: \.family)` on a labeled tuple array. Replaced
+   with `LocalModelFamilyGroup: Identifiable`.
+3. **Workflow hid failures with `|| true`** on Xcode selection and Metal
+   Toolchain, and picked the newest Xcode. Now pins `Xcode_26.2.app`, checks
+   the iOS 26.2 SDK and fails, and requires the Metal Toolchain and Go 1.25+.
+4. **Weak cache key.** Native cache key now covers recursive submodule SHAs,
+   Xcode/SDK versions, toolchain versions, dependency scripts, FFmpeg patch
+   and rclone-mobile sources.
+5. **No structural IPA gate.** Added `scripts/validate_unsigned_ipa.py` and a
+   workflow step that runs it and fails the run on any failed check.
+6. **Local signature checks against real project types.** The local local files
+   were re-read against the real `LLMProvider`, `AgentProvider`, `LLMTypes`,
+   `AgentContentPart` (4-value `toolUse`, 9-value `toolResult`), `LLMModel`
+   init, `LLMResponse`, `LLMUsage`, `LLMError` and `ModelEntry` signatures.
+
+### Checks run
+- OpenStep parser on `project.pbxproj`; config dump before and after the fix.
+- Downloaded the pinned llama XCFramework (80,475,881 bytes); SHA-256 matches
+  the Package.swift checksum.
+- YAML parse of the workflow (19 steps); all `run` blocks pass `bash -n`.
+- Validator script: `py_compile` ok; mocked positive IPA 112/112 checks PASS;
+  six bad IPAs (bad bundle id, missing extension plist, extra top level,
+  missing @rpath binary, _CodeSignature present, wrong extension id) all exit 1.
+
+### Residual risks
+1. **No successful iOS compile yet.** Run 51928916235 was cancelled before any
+   step (GitHub hosted macOS runner capacity). A later run reached a runner;
+   its result decides whether Swift/SwiftUI issues remain.
+2. **No `Package.resolved`.** Non-exact SwiftPM packages resolve at build time.
+3. **Entitlement files are not embedded** in an unsigned build; the validator
+   reports the source entitlement inventory and checks that no signature or
+   provisioning profile is present. Capabilities depend on the owner's signing.
+4. **Validation is structural**; it does not launch the app or run inference.
+5. **Small 1B-4B models** may ignore the tool-call JSON protocol.
