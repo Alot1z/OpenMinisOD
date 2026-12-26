@@ -180,3 +180,64 @@ Date: 2026-12-26. Same branch `feat/on-device-unsigned-ipa`.
   no Apple Foundation Models compile (no iOS SDK), no workflow run, no
   on-device run. The first GitHub Actions run remains the real compile check.
 - Apple Foundation Models and real llama.cpp inference are untested at runtime.
+
+## Third pass - G1 config audit, G2 build workflow, G3 IPA validation
+
+Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
+
+### G1
+- Parsed `project.pbxproj` with an OpenStep parser and read both shared schemes.
+  Minis app and the three extensions are Swift 5.0; only the test targets are
+  Swift 6.0 / iOS 26.2. Project-level iOS target is 16.0; Minis app configs were
+  16.0/16.0/16.0 (Debug/Release/Release-AppStore).
+- LlamaSwift 3.2.0 (`exactVersion`) needs iOS 16.4+ (device only), Swift 6.0+
+  tools. Downloaded its XCFramework: sha256 matches the Package.swift checksum
+  `00ecc2c07b9f3c8fbbc428015e11757b431eec126ef8761b5f67dc18fa40fef6`; slice
+  `ios-arm64` only; framework plist `MinimumOSVersion 16.4`; binary is a Mach-O
+  arm64 dynamic library with `LC_BUILD_VERSION platform 2 minos 16.4 sdk 16.4`.
+- Correction: set Minis app target `IPHONEOS_DEPLOYMENT_TARGET = 16.4` in all
+  three configs (3 lines). No other target changed.
+- Target membership: `Providers/Local` sync group is in the Minis target only;
+  extensions have explicit source lists with no Local files; LlamaSwift is
+  linked only by Minis.
+- Runner facts: `macos-15` image 20261215 has `Xcode_26.2.app` (17C52) with
+  iOS 26.2 SDK; default image Xcode is 16.4, so the workflow pins 26.2.
+- G1.4 `-showBuildSettings` runs in CI (not possible in the Linux workspace);
+  the workflow saves full output and checks the key settings.
+- Full report: `docs/bmad/g1-config-audit.md`.
+
+### G2/G3 workflow changes
+- Workflow trigger: `workflow_dispatch` plus a `push` trigger for `main` and
+  `feat/on-device-unsigned-ipa` (no dispatch token in the cloud workspace).
+  Release step still runs only on `main` or tags.
+- Pinned Xcode 26.2 and required iOS 26.2 SDK; printed macOS, arch, Xcode, SDK,
+  Swift and trigger. Removed `|| true` from Metal Toolchain (now required and
+  verified). Required Go 1.25+.
+- Native cache key covers recursive submodule SHAs, Xcode/SDK versions, toolchain
+  version hash, dependency scripts, FFmpeg patch and rclone-mobile sources.
+  Native artifacts are listed with `lipo -archs` and byte sizes.
+- Build: Release, generic iOS device, `CODE_SIGNING_ALLOWED=NO`, full log saved.
+- Package: `Payload/Minis.app` copied whole; `OpenMinisOD-unsigned.ipa`.
+- Validation: `scripts/validate_unsigned_ipa.py` (112 checks in a Linux mock
+  run) checks zip, layout, plists, arm64 device binaries, extensions, expected
+  frameworks (7 FFmpeg + llama + VAD), dylib dependencies, entitlement files and
+  unsigned state; exits non-zero on failure and the workflow fails.
+- Artifacts: IPA, sha256, `IPA-VALIDATION-REPORT.md`, `IPA-FILE-LISTING.txt`,
+  `xcodebuild.log`, `toolchain-report.md`, native artifacts, build settings.
+- Local checks: YAML parsed (19 steps), every run block passes `bash -n`,
+  validator positive test 112/112 pass and 6 negative IPAs all exit 1.
+- Also fixed a tuple-keypath risk in `LocalModelsView` (family groups now use
+  an Identifiable struct) and checked the local files against the real
+  `AgentProvider`, `LLMTypes` and `LLMProvider` signatures.
+
+### CI runs
+- Push `b1c8841` -> run 51928916235: job 160553204152 cancelled without any
+  step. Job page: "Internal server error", "The job was not acquired by Runner
+  of type hosted even after multiple attempts", macOS arm64 capacity notice.
+  This is the same infrastructure failure as run 51924660139 (15 min queue).
+- Retries: push trigger on each retry; at most two retries per the brief.
+
+### Not yet done
+- No successful compile or IPA yet; no real artifact sha256 or validation
+  report from the runner. Pending a runner and then fixing any first real
+  compile/link error from the log.

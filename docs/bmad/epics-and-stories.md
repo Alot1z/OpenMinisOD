@@ -90,6 +90,17 @@ Status key: `[x]` written and committed, `[ ]` open.
 - Acceptance: a run on `main` (or manual dispatch) produces the IPA artifact
   in under 6 hours.
 
+### Story 2.3 IPA validation and build diagnostics (G1-G3)
+- [x] Minis app deployment target set to iOS 16.4 for LlamaSwift 3.2.0.
+- [x] Workflow pins Xcode 26.2, requires iOS 26.2 SDK, prints host/Xcode/SDK/Swift
+  and trigger versions, saves `-showBuildSettings`.
+- [x] Cache key covers submodules, scripts, patch, sources, toolchain and SDK.
+- [x] `scripts/validate_unsigned_ipa.py` validates the IPA and fails the run on
+  any failed check; artifacts include IPA, sha256, report, listing, log,
+  toolchain report.
+- [ ] Real successful cloud build and validated IPA (blocked by GitHub macOS
+  runner capacity so far).
+
 ### Story 2.2 Publish a GitHub Release with the IPA
 - [x] `permissions: contents: write`.
 - [x] Release tag and name: `v0.1-ondevice-YYYYMMDD` (UTC).
