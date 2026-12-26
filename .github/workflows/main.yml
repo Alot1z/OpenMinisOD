@@ -447,7 +447,7 @@ jobs:
           get_setting() {
             awk -F ' = ' -v key="$1" '$1 ~ "^ *" key "$" { print $2; exit }' build/reports/build-settings-Minis-Release.txt
           }
-          for k in IPHONEOS_DEPLOYMENT_TARGET SWIFT_VERSION SDKROOT SUPPORTED_PLATFORMS ARCHS PLATFORM_NAME CODE_SIGNING_ALLOWED CODE_SIGNING_REQUIRED CODE_SIGN_IDENTITY PRODUCT_BUNDLE_IDENTIFIER INFOPLIST_FILE CODE_SIGN_ENTITLEMENTS; do
+          for k in IPHONEOS_DEPLOYMENT_TARGET SWIFT_VERSION SDKROOT SDK_NAME SDK_VERSION SUPPORTED_PLATFORMS ARCHS PLATFORM_NAME CODE_SIGNING_ALLOWED CODE_SIGNING_REQUIRED CODE_SIGN_IDENTITY PRODUCT_BUNDLE_IDENTIFIER INFOPLIST_FILE CODE_SIGN_ENTITLEMENTS; do
             echo "$k = $(get_setting "$k")"
           done | tee build/reports/build-settings-summary.txt
           DEPLOY="$(get_setting IPHONEOS_DEPLOYMENT_TARGET)"
@@ -455,7 +455,10 @@ jobs:
           PLATFORM="$(get_setting PLATFORM_NAME)"
           SUPPORTED="$(get_setting SUPPORTED_PLATFORMS)"
           SDKROOT="$(get_setting SDKROOT)"
+          SDK_NAME="$(get_setting SDK_NAME)"
+          SDK_VERSION="$(get_setting SDK_VERSION)"
           BUNDLE_ID="$(get_setting PRODUCT_BUNDLE_IDENTIFIER)"
+          echo "Raw SDK values: SDKROOT='$SDKROOT' SDK_NAME='$SDK_NAME' SDK_VERSION='$SDK_VERSION' PLATFORM_NAME='$PLATFORM'"
           if [ "$DEPLOY" != "$EXPECTED_DEPLOYMENT_TARGET" ]; then
             echo "::error::Expected IPHONEOS_DEPLOYMENT_TARGET $EXPECTED_DEPLOYMENT_TARGET but got '$DEPLOY'"
             exit 1
@@ -472,10 +475,31 @@ jobs:
             *" iphoneos "*) ;;
             *) echo "::error::SUPPORTED_PLATFORMS does not include iphoneos: '$SUPPORTED'"; exit 1 ;;
           esac
-          case "$SDKROOT" in
-            iphoneos*) ;;
-            *) echo "::error::SDKROOT is not iphoneos: '$SDKROOT'"; exit 1 ;;
-          esac
+          SDK_OK=0
+          if [ "$SDKROOT" = "iphoneos" ]; then
+            SDK_OK=1
+          else
+            SDK_BASE="$(basename "$SDKROOT")"
+            SDK_DIR="$(dirname "$SDKROOT")"
+            if [[ "$SDK_BASE" =~ ^iPhoneOS[0-9]+(\.[0-9]+)*\.sdk$ ]] \
+              && [[ "$SDK_DIR" == */Platforms/iPhoneOS.platform/Developer/SDKs ]]; then
+              SDK_OK=1
+            fi
+          fi
+          if [ "$SDK_OK" != "1" ]; then
+            case "$SDKROOT" in
+              *iPhoneSimulator*)
+                echo "::error::SDKROOT is a simulator SDK, expected an iOS device SDK: '$SDKROOT'"
+                ;;
+              *MacOSX*)
+                echo "::error::SDKROOT is a macOS SDK, expected an iOS device SDK: '$SDKROOT'"
+                ;;
+              *)
+                echo "::error::SDKROOT is not iphoneos or an iPhoneOS<version>.sdk under Platforms/iPhoneOS.platform/Developer/SDKs: '$SDKROOT'"
+                ;;
+            esac
+            exit 1
+          fi
           if [ "$BUNDLE_ID" != "com.openminis.app" ]; then
             echo "::error::Unexpected PRODUCT_BUNDLE_IDENTIFIER '$BUNDLE_ID'"
             exit 1
