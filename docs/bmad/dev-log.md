@@ -312,6 +312,9 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   workflow now requires exactly `go1.25.5` for the native build. Native
   cache key includes `go version` and no longer lists brew `go`.
 
+- Push `63c00c0` (Go 1.25.5 pin) -> run 51947305321 queued from 12:24:30 and
+  cancelled at 12:40:06 UTC without a runner (capacity). No step ran.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
