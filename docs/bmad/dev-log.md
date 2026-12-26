@@ -98,3 +98,85 @@ Modified:
   on them. Tool search for agent-tools returned no matches.
 - BMad skills were installed into the repo by the official installer; the
   active agent surface in this chat did not load them as callable skills.
+
+## Second pass — provider fixes, release workflow, verification
+
+Date: 2026-12-26. Same branch `feat/on-device-unsigned-ipa`.
+
+### Code fixes (found by reading the real files and by a Linux Swift 6.0.3 check)
+- **Sampler pointer type (real compile error).** The pinned llama.cpp header
+  imports `llama_sampler_chain_init` and the sampler init functions as
+  `UnsafeMutablePointer<llama_sampler>`, not `OpaquePointer`. `LocalLLMEngine`
+  now uses that type. Verified by type-checking `LocalLLMEngine.swift` against
+  the real b13368 `llama.h` / `ggml*.h` headers on Linux: 0 errors, only the
+  expected deprecation warnings for `llama_decode` and `llama_batch_get_one`
+  (b13368 marks both deprecated but keeps them; the replacements are the new
+  `llama_process` / `llama_batch_ext_*` API, which needs more code).
+- **Missing `import Combine`** in `LocalModelManager.swift` (uses
+  `ObservableObject` / `@Published`) — added.
+- **Streaming text block start.** The agent loop creates a text block only on
+  `contentBlockStart(.text)`; `textDelta` without it is dropped. The local
+  provider now emits `contentBlockStart(.text)` before the first delta, for
+  both llama.cpp and Apple paths.
+- **Stream vs tool-call hold-back.** The stream now waits for the first
+  non-space character: plain text streams live; output that starts with `{`
+  is held and shown as text if it is not a tool call. Prose with braces can
+  no longer be mistaken for a tool call; the parser requires the whole trimmed
+  output to be one JSON object (optional code fence allowed).
+- **Context trimming.** The old code kept only the newest tokens of the whole
+  prompt, which could drop the system prompt and tool list. The engine now
+  drops the oldest non-system messages and re-renders until it fits, keeps
+  at least half the window for input, and caps output at 2048 tokens.
+- **Plain low-memory messages.** Load, context and decode errors now say the
+  iPhone may be low on memory and suggest closing apps or picking a smaller
+  model. A second request on the same loaded model while it is busy returns a
+  plain "still answering" message instead of sharing one KV cache.
+- **Unload to free memory.** `LocalEngineCache.unload`, `unloadAll` and
+  `loadedModelID`; deleting a model unloads it first; the model list shows
+  "Loaded in memory" with an Unload button; a memory warning unloads the
+  cached model (an answer in progress is stopped first).
+- **On-device provider screen.** The cloud-only sections (Credential, Custom
+  Base URL, Network route, Quota, Thinking Rules, cloud model list, Add Custom
+  Model) are hidden for On-device. The list shows the catalog with install,
+  size, progress, cancel, delete, unload and Apple availability. The provider
+  row shows "On-device · No key needed" instead of "API Key".
+- **Models seeded at add time.** `ProviderConfigStore.addInstance` now seeds
+  the 12 local models synchronously for `.onDevice` (no async fetch, works
+  offline), so the chat picker shows them right away.
+
+### Workflow
+- Added `permissions: contents: write`.
+- Added `release-tag` step: `v0.1-ondevice-$(date -u +%Y%m%d)`.
+- Added `softprops/action-gh-release@v2` step after `upload-artifact`, gated
+  to `refs/heads/main` or `refs/tags/*`, attaching `OpenMinisOD-unsigned.ipa`
+  with `secrets.GITHUB_TOKEN`. A manual run on a feature branch still
+  uploads the artifact and publishes no release.
+
+### Verification in this pass (captured)
+- Installed the Swift 6.0.3 Linux toolchain in the workspace for checking.
+- `swiftc -typecheck -swift-version 5` on `LocalLLMEngine.swift` against the
+  real llama.cpp b13368 headers: 0 errors.
+- `swiftc -typecheck` on `LocalModelCatalog.swift`, `LocalLLMEngine.swift`,
+  `LocalModelManager.swift`, `LocalProvider.swift` with small stand-ins for
+  the app types: 0 errors.
+- `swiftc -parse` on all changed Swift files: 0 errors. `ProviderConfigStore`
+  has one pre-existing upstream Swift 6.1 trailing-comma parameter that the
+  Swift 6.0.3 parser rejects; with that comma removed in a temp copy the whole
+  file parses cleanly.
+- A Linux test binary linked the real local provider code and `LocalLLMEngine`
+  against the real b13368 C structs with stub C functions (fake token output,
+  no real inference): 26 of 26 checks passed (catalog, tool parser, prompt
+  flattening, plain stream, leading whitespace, tool-call stream, prose with
+  braces, non-tool JSON, loaded state, unload, non-agent sendMessage, missing
+  model message).
+- Workflow YAML: `yaml.safe_load` failed to run because PyYAML is not
+  installed in the workspace; the file was read line by line instead.
+- llama.cpp source at b13368 read to confirm `llama_batch_get_one` with a
+  null logits array outputs only the last token, and `DEPRECATED` is
+  `__attribute__((deprecated))` (warning, not unavailable).
+
+### Still not verified
+- No iOS compile (`xcodebuild`), no SwiftUI type-check (no SwiftUI on Linux),
+  no Apple Foundation Models compile (no iOS SDK), no workflow run, no
+  on-device run. The first GitHub Actions run remains the real compile check.
+- Apple Foundation Models and real llama.cpp inference are untested at runtime.

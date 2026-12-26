@@ -101,8 +101,17 @@ its own tool checks. This is a model-quality issue, not a missing feature.
 
 - One engine at a time (`LocalEngineCache`). Loading another model frees the
   previous one first.
-- Context is clamped to 8 192 tokens (Apple: 4 096); prompts longer than
-  context minus output budget drop their oldest tokens.
+- One generation at a time per engine; a second request while busy gets a
+  plain "still answering" error instead of sharing one KV cache.
+- Context is clamped to 8 192 tokens (Apple: 4 096). Output is capped at
+  2 048 tokens and at half the context; when a prompt is too long, the oldest
+  non-system messages are dropped and the prompt is re-rendered, so the
+  system prompt and tool list stay.
+- Unload: deleting a model unloads it first; the model list has an Unload
+  button for the loaded model; a UIKit memory warning stops any answer and
+  frees the loaded model.
+- Plain errors for low memory, missing download, busy engine and decode
+  failure.
 - Cancellation: stream termination calls `LocalEngineCache.cancelCurrent()`
   and cancels the Swift task; the sampling loop checks a lock-guarded flag and
   `Task.isCancelled`.
@@ -110,11 +119,15 @@ its own tool checks. This is a model-quality issue, not a missing feature.
 ## 3. UI integration
 
 - **Add Provider**: the "On-device" row creates the instance immediately with
-  no key and no credential step (`saveOnDeviceInstance`).
-- **Provider detail**: for `.onDevice`, the credential and custom base sections
-  are replaced by `LocalModelsSection` (model list, sizes, download progress,
-  cancel/delete, Apple availability, honest warning about small models).
-- **Provider row**: shows "On-device · No key needed" and a green dot.
+  no key and no credential step (`saveOnDeviceInstance`); the config store
+  seeds the 12 local models at once.
+- **Provider detail**: for `.onDevice`, the credential, custom base URL,
+  network route, quota, thinking rules, cloud model list and Add Custom Model
+  sections are hidden. `LocalModelsSection` shows the catalog (sizes, download
+  progress, cancel, delete, unload, Apple availability, honest warning about
+  small models).
+- **Provider row**: shows "On-device" and "On-device · No key needed" with a
+  green dot.
 - Other provider-type switches (`BackupSecrets`, `QuotaAdapters`,
   `ProviderMigration`, `VoiceProviderFactory`, `DebugRPCProviderChat`,
   `ContextUsage`, `ModelUseOffloadBridge`, `AddProviderView`,
@@ -139,8 +152,13 @@ checkout (submodules: recursive)
     -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee log
  -> cp Minis.app Payload/ ; zip -qry OpenMinisOD-unsigned.ipa Payload
+ -> release tag: v0.1-ondevice-$(date -u +%Y%m%d)
  -> actions/upload-artifact@v4 name OpenMinisOD-unsigned-ipa
+ -> softprops/action-gh-release@v2 (main or tag only) attaches the IPA
 ```
+
+The release step needs `permissions: contents: write` and uses
+`secrets.GITHUB_TOKEN`. A manual run on a branch skips it.
 
 - `timeout-minutes: 350` keeps the job under the 6-hour limit.
 - `set -euo pipefail` + `tee` keeps `xcodebuild`'s failure status.

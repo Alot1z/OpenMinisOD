@@ -45,7 +45,11 @@ Status key: `[x]` written and committed, `[ ]` open.
 - [x] `LlamaSwift` 3.2.0 SwiftPM package wired into `Minis.xcodeproj`.
 - [x] `LlamaEngine`: load, chat template, tokenize, prefill, sample, stream
   pieces, cancel, free.
-- [x] `LocalEngineCache` loads one model at a time.
+- [x] `LocalEngineCache` loads one model at a time; one request at a time;
+  unload on delete, on demand and on memory warning.
+- [x] Plain low-memory and busy messages.
+- [x] Trimming drops the oldest non-system messages so the system prompt and
+  tool list stay.
 - Acceptance: a downloaded GGUF model produces tokens on device.
 
 ### Story 1.4 Model catalog and download manager
@@ -60,9 +64,12 @@ Status key: `[x]` written and committed, `[ ]` open.
 ### Story 1.5 Provider + agent integration
 - [x] `LocalProvider: LLMProvider` and `LocalAgentProvider: AgentProvider`.
 - [x] Factories return them for `.onDevice`.
-- [x] JSON tool-call protocol with parser; tool results flattened into prompts.
+- [x] JSON tool-call protocol with strict parser; tool results flattened into
+  prompts; stream emits `contentBlockStart(.text)` before text.
 - [x] Provider UI: instant keyless add, model list section in detail view,
-  no credential/base-URL fields for `.onDevice`, row shows "No key needed".
+  no credential/custom URL/network route/quota/thinking/model-list sections
+  for `.onDevice`, row says "On-device · No key needed".
+- [x] Models seeded at add time so the chat picker shows them at once.
 - Acceptance: agent loop can run tool calls with a local model and receive tool
   results on the next turn.
 
@@ -82,6 +89,15 @@ Status key: `[x]` written and committed, `[ ]` open.
 - [x] Native outputs cached with a key built from submodule SHAs and script hashes.
 - Acceptance: a run on `main` (or manual dispatch) produces the IPA artifact
   in under 6 hours.
+
+### Story 2.2 Publish a GitHub Release with the IPA
+- [x] `permissions: contents: write`.
+- [x] Release tag and name: `v0.1-ondevice-YYYYMMDD` (UTC).
+- [x] `softprops/action-gh-release@v2` with `GITHUB_TOKEN`, attached
+  `OpenMinisOD-unsigned.ipa`, runs only on `main` or a tag.
+- [x] Artifact upload kept for every run.
+- Acceptance: a push to `main` or a tag creates or updates the release with
+  the IPA attached; a branch run leaves only the artifact.
 
 ## Open items (wait on the repo owner / CI)
 

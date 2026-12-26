@@ -60,3 +60,56 @@ gets one new synchronized group and one SwiftPM dependency. The workflow follows
 - Hugging Face API verification of repo/file names and sizes.
 - `llama.h` at b13368 signature review.
 - Not run: Swift compile, `xcodebuild`, workflow execution, on-device tests.
+
+## Second review pass
+
+Scope: this pass's edits (local engine, manager, provider, model list,
+provider detail/list views, config store seed, workflow, docs).
+
+### Fixed
+1. **Sampler pointer type** — `UnsafeMutablePointer<llama_sampler>` (was
+   `OpaquePointer`); found by type-checking against the real b13368 headers.
+2. **`import Combine`** added to `LocalModelManager.swift`.
+3. **Text block start** — `contentBlockStart(.text)` now precedes the first
+   `textDelta`; without it the agent loop drops streamed text.
+4. **Tool vs text decision** — first non-space character decides; `{` output
+   is held and parsed strictly (whole trimmed output, optional code fence).
+   Prose with braces stays text; held JSON that is not a tool call is shown.
+5. **Trim keeps the system prompt** — oldest non-system messages are dropped
+   instead of cutting the prompt tail; output capped at 2048 tokens and at
+   most half the context.
+6. **Busy guard and memory** — one generation at a time per engine; unload
+   on delete, unload button, memory-warning unload; plain low-memory errors.
+7. **On-device screen** — cloud credential/base URL/route/quota/thinking/model
+   sections hidden; row badge says On-device, not API Key.
+8. **Immediate model seed** — on-device instance seeds its models at add time.
+
+### Checks run
+- Swift 6.0.3 Linux toolchain: type-check of `LocalLLMEngine` against the real
+  b13368 headers passed; type-check of the four local files with app-type
+  stand-ins passed; `-parse` of all changed files passed.
+- 26-check Linux harness against the real provider code with stub llama C
+  functions: all passed.
+- Read `llama-batch.cpp` and `llama-context.cpp` at b13368 for batch/logits
+  behavior and deprecation attributes.
+- Read `softprops/action-gh-release@v2` `action.yml`: `token`, `tag_name`,
+  `name`, `body`, `files`, `fail_on_unmatched_files` inputs exist.
+
+### Residual risks (open)
+1. **Not compiled for iOS.** SwiftUI views (`LocalModelsView`,
+   `ProviderInstanceDetailView`, `ProviderInstancesView`, `AddProviderView`)
+   were only parsed, not type-checked. Apple Foundation Models API labels
+   (`LanguageModelSession(instructions:)`, `respond(to:options:)`,
+   `GenerationOptions`, availability cases) are taken from Apple docs and
+   were not compiled here.
+2. **Deprecated C functions.** `llama_decode` and `llama_batch_get_one` build
+   with warnings on b13368. If a future llama.cpp removes them, switch to the
+   `llama_process` / `llama_batch_ext_*` API.
+3. **Real inference untested.** Speed, memory use and Metal offload on an
+   iPhone 15 Pro are unknown until the app runs.
+4. **Small models** (1B–4B) may ignore the JSON tool protocol or loop. The
+   warning stays in the model list footer and docs.
+5. **Apple path** answers in one call (no token streaming) and has no tool
+   API; it uses the same JSON text protocol as GGUF.
+6. **Model downloads** use a foreground URLSession with no background or
+   resume support. Large files need a stable connection.
