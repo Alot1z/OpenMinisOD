@@ -322,6 +322,32 @@ Date: 2026-12-26. Branch `feat/on-device-unsigned-ipa`.
   13:12:01 UTC without a runner (capacity). No step ran; the Go 1.25.5 pin
   (`63c00c0`) is still unexecuted.
 
+- Push `a6a6159` -> run 51952639655 queued from 13:12:26 and cancelled at
+  13:28:02 UTC without a runner (capacity). No step ran. This was the last
+  retry; G2 build and G3 IPA remain blocked on GitHub-hosted macOS arm64
+  runner capacity.
+
+### Current state (blocked on runner capacity)
+- G1: complete. `IPHONEOS_DEPLOYMENT_TARGET = 16.4` for the Minis app target;
+  audit and CI evidence in `g1-config-audit.md`.
+- G2: partial evidence only. In run 51939726319 (commit `ec73fa8`), the
+  native steps `build_lame.sh`, `build_ffmpeg.sh`, `build_ish.sh` and
+  `prepare_alpine_rootfs.sh` passed on Xcode 26.2 / iOS 26.2 SDK after the
+  `ld.lld` fix. Run 51946382998 (commit `0355785`) failed in
+  `build_rclone_ios.sh` with a Go toolchain mismatch
+  (`go-json-experiment/json`: undefined `json.SkipFunc` and
+  `json.DiscardUnknownMembers`). Commit `63c00c0` pins Go 1.25.5 via
+  `actions/setup-go@v5`, but that commit has not executed because every run
+  after it (51947305321, 51949078179, 51950820407, 51952639655) was cancelled
+  in the queue with the GitHub capacity error.
+- G2 not reached: `-showBuildSettings`, the Release device `xcodebuild`, the
+  Swift compile/link and the real first compile errors.
+- G3 not reached: no `OpenMinisOD-unsigned.ipa`, no sha256, no validation
+  report, no release asset.
+- Latest commit `a6a6159` on `feat/on-device-unsigned-ipa` contains the Go
+  1.25.5 pin (workflow) plus this log. To continue, re-run run 51952639655 or
+  dispatch the workflow on the branch when a runner is available.
+
 ### Not yet done
 - No successful compile or IPA yet; no real artifact sha256 or validation
   report from the runner. Pending a runner and then fixing any first real
