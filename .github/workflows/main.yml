@@ -107,10 +107,29 @@ jobs:
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          # Run a command with a time limit when the host has timeout or
+          # gtimeout, otherwise run it directly. macOS images may ship neither.
+          TIME_LIMIT_BIN="$RUNNER_TEMP/ci-bin"
+          mkdir -p "$TIME_LIMIT_BIN"
+          cat > "$TIME_LIMIT_BIN/with-time-limit" <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          limit="$1"
+          shift
+          if command -v timeout >/dev/null 2>&1; then
+            exec timeout "$limit" "$@"
+          fi
+          if command -v gtimeout >/dev/null 2>&1; then
+            exec gtimeout "$limit" "$@"
+          fi
+          exec "$@"
+          EOF
+          chmod +x "$TIME_LIMIT_BIN/with-time-limit"
+          echo "$TIME_LIMIT_BIN" >> "$GITHUB_PATH"
           brew_install_bottle_only() {
             local log
             log="$(mktemp)"
-            if ! timeout 600 brew install --force-bottle "$@" >"$log" 2>&1; then
+            if ! "$TIME_LIMIT_BIN/with-time-limit" 600 brew install --force-bottle "$@" >"$log" 2>&1; then
               cat "$log"
               if grep -qiE "building from source|No bottle available" "$log"; then
                 echo "::error::Refusing a source build: bottle-only install failed for: $*"
@@ -201,7 +220,7 @@ jobs:
           SHA256="eee4c0cd98fd69ca77fa1d8aaca8fc5ecbb93551f3f577ab4fa81cee86faa950"
           if [ "$(uname -m)" = "arm64" ]; then
             BOTTLE_LOG="$(mktemp)"
-            if timeout 300 brew install --force-bottle libarchive >"$BOTTLE_LOG" 2>&1; then
+            if "$RUNNER_TEMP/ci-bin/with-time-limit" 300 brew install --force-bottle libarchive >"$BOTTLE_LOG" 2>&1; then
               cat "$BOTTLE_LOG"
               if grep -qiE "building from source" "$BOTTLE_LOG"; then
                 echo "::error::Guard: Homebrew began a source build for libarchive"
