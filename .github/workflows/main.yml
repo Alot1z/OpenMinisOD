@@ -160,14 +160,18 @@ jobs:
             fi
           fi
           LLVM_PREFIX=""
+          LLVM_TRIED=""
           for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
                       "$BREW_PREFIX/opt/llvm" \
                       "$(brew --prefix llvm@18 2>/dev/null || true)" \
                       "$BREW_PREFIX/opt/llvm@18" \
                       "/usr/local/opt/llvm" "/usr/local/opt/llvm@18"; do
-            if [ -n "$cand" ] && [ -x "$cand/bin/clang" ] && [ -x "$cand/bin/ld.lld" ]; then
+            if [ -n "$cand" ] && [ -x "$cand/bin/clang" ]; then
               LLVM_PREFIX="$cand"
               break
+            fi
+            if [ -n "$cand" ]; then
+              LLVM_TRIED="$LLVM_TRIED $cand/bin/clang"
             fi
           done
           if [ -z "$LLVM_PREFIX" ]; then
@@ -175,10 +179,43 @@ jobs:
               brew_install_bottle_only llvm
               LLVM_PREFIX="$(brew --prefix llvm 2>/dev/null || true)"
             fi
-            if [ -z "$LLVM_PREFIX" ] || [ ! -x "$LLVM_PREFIX/bin/clang" ] || [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
-              echo "::error::Preinstalled LLVM clang/ld.lld not found; refusing a source build"
+            if [ -z "$LLVM_PREFIX" ] || [ ! -x "$LLVM_PREFIX/bin/clang" ]; then
+              echo "::error::Preinstalled LLVM clang not found; refusing a source build. Tried:${LLVM_TRIED:- none}"
               exit 1
             fi
+          fi
+          CLANG_BIN="$LLVM_PREFIX/bin/clang"
+          # Accept an ld.lld from the llvm keg or the separate lld formula;
+          # install the lld bottle only when no copy exists.
+          LLD_PATH=""
+          LLD_SOURCE=""
+          LLD_GUESS="$LLVM_PREFIX/bin/ld.lld"
+          LLD_PREFIX="$(brew --prefix lld 2>/dev/null || true)"
+          LLD_OPT="$BREW_PREFIX/opt/lld/bin/ld.lld"
+          LLD_TRIED="$LLD_GUESS, ${LLD_PREFIX:-<brew --prefix lld returned nothing>}/bin/ld.lld, $LLD_OPT"
+          if [ -x "$LLD_GUESS" ]; then
+            LLD_PATH="$LLD_GUESS"
+            LLD_SOURCE="llvm prefix"
+          elif [ -n "$LLD_PREFIX" ] && [ -x "$LLD_PREFIX/bin/ld.lld" ]; then
+            LLD_PATH="$LLD_PREFIX/bin/ld.lld"
+            LLD_SOURCE="lld formula prefix (brew --prefix lld)"
+          elif [ -x "$LLD_OPT" ]; then
+            LLD_PATH="$LLD_OPT"
+            LLD_SOURCE="lld formula opt link"
+          else
+            brew_install_bottle_only lld
+            LLD_PREFIX="$(brew --prefix lld 2>/dev/null || true)"
+            if [ -n "$LLD_PREFIX" ] && [ -x "$LLD_PREFIX/bin/ld.lld" ]; then
+              LLD_PATH="$LLD_PREFIX/bin/ld.lld"
+              LLD_SOURCE="lld formula prefix after bottle install (brew --prefix lld)"
+            elif [ -x "$LLD_OPT" ]; then
+              LLD_PATH="$LLD_OPT"
+              LLD_SOURCE="lld formula opt link after bottle install"
+            fi
+          fi
+          if [ -z "$LLD_PATH" ]; then
+            echo "::error::No prebuilt ld.lld found after bottle-only install; refusing a source build. Tried: $LLD_TRIED"
+            exit 1
           fi
           # deps/build_ish.sh and the VDSO meson file probe the default llvm prefix.
           LLVM_DEFAULT="$BREW_PREFIX/opt/llvm"
@@ -187,6 +224,9 @@ jobs:
               || sudo ln -sfn "$LLVM_PREFIX" "$LLVM_DEFAULT"
           fi
           echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "CLANG_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
+          echo "LLD_PATH=$LLD_PATH" >> "$GITHUB_ENV"
+          echo "LLD_SOURCE=$LLD_SOURCE" >> "$GITHUB_ENV"
           GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
           if [ "$GO_VERSION" != "1.25.5" ]; then
             echo "::error::Go 1.25.5 is required for deps/rclone-mobile (go.mod), found $GO_VERSION"
@@ -197,10 +237,12 @@ jobs:
             echo "- Host architecture: $(uname -m)"
             echo "- Homebrew prefix: $BREW_PREFIX"
             echo "- LLVM prefix: $LLVM_PREFIX"
+            echo "- clang: $CLANG_BIN"
+            echo "- ld.lld: $LLD_PATH (source: $LLD_SOURCE)"
             echo "- ninja: $(ninja --version)"
             echo "- pkg-config: $(pkg-config --version 2>/dev/null || pkgconf --version)"
             echo "- Go: $(go version)"
-            echo "- Homebrew formula versions: $(brew list --versions ninja llvm libarchive pkg-config 2>/dev/null | paste -sd ';' - || true)"
+            echo "- Homebrew formula versions: $(brew list --versions ninja llvm lld libarchive pkg-config 2>/dev/null | paste -sd ';' - || true)"
           } | tee -a build/reports/toolchain-report.md
 
       # libarchive: use an installed copy or an arm64 bottle; otherwise build
@@ -289,33 +331,43 @@ jobs:
         run: |
           set -euo pipefail
           LLVM_PREFIX="${LLVM_PREFIX:-}"
-          if [ -z "$LLVM_PREFIX" ] || [ ! -x "$LLVM_PREFIX/bin/ld.lld" ]; then
-            LLVM_PREFIX=""
-            for cand in "$(brew --prefix llvm 2>/dev/null || true)" \
-                        /opt/homebrew/opt/llvm \
-                        /usr/local/opt/llvm \
-                        "$(brew --prefix llvm@18 2>/dev/null || true)" \
-                        /opt/homebrew/opt/llvm@18 /usr/local/opt/llvm@18; do
-              if [ -n "$cand" ] && [ -x "$cand/bin/ld.lld" ]; then
-                LLVM_PREFIX="$cand"
+          LLD_PATH="${LLD_PATH:-}"
+          LLD_SOURCE="${LLD_SOURCE:-}"
+          if [ -z "$LLD_PATH" ] || [ ! -x "$LLD_PATH" ]; then
+            LLD_PATH=""
+            LLD_TRIED=""
+            LLD_PREFIX="$(brew --prefix lld 2>/dev/null || true)"
+            for cand in "$LLVM_PREFIX/bin/ld.lld" \
+                        "${LLD_PREFIX}/bin/ld.lld" \
+                        /opt/homebrew/opt/lld/bin/ld.lld \
+                        /usr/local/opt/lld/bin/ld.lld \
+                        "$(brew --prefix llvm 2>/dev/null || true)/bin/ld.lld" \
+                        /opt/homebrew/opt/llvm/bin/ld.lld \
+                        /usr/local/opt/llvm/bin/ld.lld; do
+              if [ -n "$cand" ] && [ "$cand" != "/bin/ld.lld" ] && [ -x "$cand" ]; then
+                LLD_PATH="$cand"
                 break
+              fi
+              if [ -n "$cand" ] && [ "$cand" != "/bin/ld.lld" ]; then
+                LLD_TRIED="${LLD_TRIED:+$LLD_TRIED, }$cand"
               fi
             done
           fi
-          if [ -z "$LLVM_PREFIX" ]; then
-            echo "::error::No prebuilt LLVM ld.lld found; refusing a Homebrew source build"
+          if [ -z "$LLD_PATH" ]; then
+            echo "::error::No prebuilt LLVM ld.lld found; refusing a Homebrew source build. Tried:${LLD_TRIED:- none}"
             exit 1
           fi
           LINKER_BIN="$RUNNER_TEMP/llvm-linker-bin"
           mkdir -p "$LINKER_BIN"
-          ln -sf "$LLVM_PREFIX/bin/ld.lld" "$LINKER_BIN/ld.lld"
+          ln -sf "$LLD_PATH" "$LINKER_BIN/ld.lld"
           test -x "$LINKER_BIN/ld.lld" \
-            || { echo "::error::ld.lld not found in $LLVM_PREFIX/bin"; exit 1; }
+            || { echo "::error::ld.lld link is not executable: $LLD_PATH"; exit 1; }
           echo "$LINKER_BIN" >> "$GITHUB_PATH"
           {
             echo "## LLVM linker (iSH VDSO uses clang -fuse-ld=lld)"
             echo "- LLVM prefix: $LLVM_PREFIX"
-            echo "- clang: $("$LLVM_PREFIX/bin/clang" --version 2>&1 | head -n 1)"
+            echo "- clang: $("${CLANG_BIN:-$LLVM_PREFIX/bin/clang}" --version 2>&1 | head -n 1)"
+            echo "- ld.lld path: $LLD_PATH${LLD_SOURCE:+ (source: $LLD_SOURCE)}"
             echo "- lld: $("$LINKER_BIN/ld.lld" --version | head -n 1)"
             echo
           } | tee -a build/reports/toolchain-report.md
