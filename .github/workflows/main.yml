@@ -2,12 +2,10 @@ name: Build unsigned iOS IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, feat/on-device-unsigned-ipa]
 
-# The build job publishes the unsigned IPA to a GitHub Release.
+# The build job only reads the repository. The release job publishes.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ios-unsigned-ipa-${{ github.ref }}
@@ -21,6 +19,9 @@ env:
 jobs:
   build-ios:
     name: Build unsigned IPA (iOS device)
+    if: github.actor == 'Alot1z'
+    permissions:
+      contents: read
     # GitHub-hosted macOS 26 arm64 (Apple Silicon) image. Its readme lists
     # /Applications/Xcode_26.2.app (17C52) and the iOS 26.2 SDK
     # (iphoneos26.2 with Xcode 26.2), so the pinned Xcode/SDK checks are
@@ -561,12 +562,30 @@ jobs:
       - name: Write build provenance
         run: |
           set -euo pipefail
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::ImageOS and ImageVersion must be set by the runner; refusing to write incomplete provenance"
+            exit 1
+          fi
           mkdir -p build/reports dist
           IPA="dist/OpenMinisOD-unsigned.ipa"
           IPA_SHA="$(shasum -a 256 "$IPA" | awk '{print $1}')"
           SIDECAR_SHA="$(awk '{print $1}' dist/OpenMinisOD-unsigned.ipa.sha256)"
           if [ "$IPA_SHA" != "$SIDECAR_SHA" ]; then
             echo "::error::Artifact SHA-256 does not match dist/OpenMinisOD-unsigned.ipa.sha256"
+            exit 1
+          fi
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name 'Minis.app' | head -1)"
+          if [ -z "$APP" ] || [ ! -f "$APP/Info.plist" ]; then
+            echo "::error::Built Minis.app Info.plist not found; cannot record the effective deployment target"
+            exit 1
+          fi
+          APP_TARGET="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist" 2>/dev/null || true)"
+          if [ -z "$APP_TARGET" ]; then
+            echo "::error::MinimumOSVersion is missing from the built app's Info.plist"
+            exit 1
+          fi
+          if [ "$APP_TARGET" != "$EXPECTED_DEPLOYMENT_TARGET" ]; then
+            echo "::error::Built app Info.plist MinimumOSVersion '$APP_TARGET' does not match expected deployment target '$EXPECTED_DEPLOYMENT_TARGET'"
             exit 1
           fi
           RESOLVED="src/ios/Minis.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
@@ -577,13 +596,20 @@ jobs:
           {
             echo "# Build provenance"
             echo
+            echo "- Repository: ${GITHUB_REPOSITORY}"
             echo "- Source commit: $(git rev-parse HEAD)"
             echo "- Source commit (workflow): ${GITHUB_SHA}"
             echo "- Workflow run id: ${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT:-1})"
             echo "- Trigger: ${GITHUB_EVENT_NAME:-unknown} on ${GITHUB_REF:-unknown}"
-            echo "- Runner OS: $(uname -s) $(sw_vers -productVersion) ($(uname -m))"
+            echo "- Runner image: ImageOS=${ImageOS} ImageVersion=${ImageVersion}"
+            echo "- Runner OS: $(uname -s) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "- uname -a: $(uname -a)"
+            echo "- uname -m: $(uname -m)"
             echo "- Xcode: $(xcodebuild -version | paste -sd ' ' -)"
             echo "- iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "- Swift: $(swift --version 2>&1 | paste -sd ' ' -)"
+            echo "- Clang: $(clang --version 2>&1 | paste -sd ' ' -)"
+            echo "- Effective IPHONEOS_DEPLOYMENT_TARGET (from built app Info.plist): ${APP_TARGET}"
             echo "- Artifact: OpenMinisOD-unsigned.ipa"
             echo "- Artifact SHA-256: ${IPA_SHA}"
             echo
@@ -667,6 +693,27 @@ jobs:
             dist/build-settings-Minis-Release.txt
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish release assets
+    needs: build-ios
+    if: github.actor == 'Alot1z'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download unsigned IPA and validation artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "${GITHUB_RUN_ID}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name OpenMinisOD-unsigned-ipa \
+            --dir dist
+          ls -lh dist
 
       - name: Publish release assets
         env:

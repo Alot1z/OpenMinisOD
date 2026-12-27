@@ -93,6 +93,43 @@ class PayloadLayoutTest(unittest.TestCase):
         self.assertEqual(validator.zip_segments("Payload/"), ["Payload"])
         self.assertEqual(validator.zip_segments("Payload//"), ["Payload"])
 
+    def test_absolute_path_entry_fails_as_unsafe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checks = self._run_validator(tmp, ["/Payload/x.app"])
+            ok, detail = checks["IPA has no unsafe paths"]
+            self.assertFalse(ok, detail)
+            self.assertIn("/Payload/x.app", detail)
+
+    def test_leading_slash_payload_entry_fails_as_unsafe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checks = self._run_validator(
+                tmp,
+                [
+                    "Payload/",
+                    "Payload/Minis.app/",
+                    "Payload/Minis.app/Info.plist",
+                    "/Payload/Minis.app/Extra.txt",
+                ],
+            )
+            ok, detail = checks["IPA has no unsafe paths"]
+            self.assertFalse(ok, detail)
+            self.assertIn("/Payload/Minis.app/Extra.txt", detail)
+
+    def test_parent_traversal_entry_fails_as_unsafe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checks = self._run_validator(
+                tmp,
+                [
+                    "Payload/",
+                    "Payload/Minis.app/",
+                    "Payload/Minis.app/Info.plist",
+                    "../escape.txt",
+                ],
+            )
+            ok, detail = checks["IPA has no unsafe paths"]
+            self.assertFalse(ok, detail)
+            self.assertIn("../escape.txt", detail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

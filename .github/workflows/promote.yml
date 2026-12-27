@@ -1,0 +1,278 @@
+name: Promote unsigned IPA candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id of the successful main.yml build on feat/on-device-unsigned-ipa
+        required: true
+        type: string
+      expected_commit:
+        description: Full 40-character commit SHA that the build run must have built
+        required: true
+        type: string
+
+# Manual promotion only. This workflow never builds. It verifies an existing
+# build artifact from one exact run and creates an immutable pre-release tag.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ios-promote-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote unsigned IPA candidate
+    if: github.actor == 'Alot1z'
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: Alot1z/OpenMinisOD
+      RUN_ID: ${{ inputs.run_id }}
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_BUNDLE_ID: com.openminis.app
+      EXPECTED_DEPLOYMENT_TARGET: "16.4"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Confirm source run matches the request
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in
+            ''|*[!0-9]*)
+              echo "::error::run_id must be a positive integer"
+              exit 1
+              ;;
+          esac
+          case "$EXPECTED_COMMIT" in
+            *[!0-9a-f]*)
+              echo "::error::expected_commit must be a full lowercase commit SHA"
+              exit 1
+              ;;
+          esac
+          if [ "${#EXPECTED_COMMIT}" -ne 40 ]; then
+            echo "::error::expected_commit must be a full 40-character commit SHA"
+            exit 1
+          fi
+          mkdir -p promote-out dist
+          gh api "repos/${REPO}/actions/runs/${RUN_ID}" > promote-out/run.json
+          python3 - <<'PY'
+          import json, os, sys
+          run = json.load(open("promote-out/run.json", encoding="utf-8"))
+          checks = [
+              ("repository", run.get("repository", {}).get("full_name", ""), "Alot1z/OpenMinisOD"),
+              ("workflow", os.path.basename(run.get("path", "")), "main.yml"),
+              ("head_branch", run.get("head_branch", ""), "feat/on-device-unsigned-ipa"),
+              ("head_sha", run.get("head_sha", ""), os.environ["EXPECTED_COMMIT"]),
+              ("status", run.get("status", ""), "completed"),
+              ("conclusion", run.get("conclusion", ""), "success"),
+          ]
+          failed = False
+          for name, got, want in checks:
+              ok = got == want
+              print(("PASS " if ok else "FAIL ") + name + ": got=" + str(got) + " expected=" + str(want))
+              if not ok:
+                  failed = True
+          if failed:
+              print("::error::Source run does not match the promotion requirements")
+              sys.exit(1)
+          print("Confirmed run " + str(run.get("id")) + " on " + str(run.get("head_sha")))
+          PY
+
+      - name: Download the artifact from that exact run
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" > promote-out/artifacts.json
+          python3 - <<'PY'
+          import json, sys
+          data = json.load(open("promote-out/artifacts.json", encoding="utf-8"))
+          matches = [a for a in data.get("artifacts", []) if a.get("name") == "OpenMinisOD-unsigned-ipa"]
+          if len(matches) != 1:
+              print("::error::Expected exactly one artifact named OpenMinisOD-unsigned-ipa, found " + str(len(matches)))
+              sys.exit(1)
+          a = matches[0]
+          if a.get("expired"):
+              print("::error::Artifact " + str(a.get("id")) + " is expired")
+              sys.exit(1)
+          digest = (a.get("digest") or "").strip()
+          if not digest.startswith("sha256:"):
+              print("::error::Artifact has no recorded sha256 digest; refusing to promote")
+              sys.exit(1)
+          with open("promote-out/artifact.env", "w", encoding="utf-8") as f:
+              f.write("ARTIFACT_ID=" + str(a["id"]) + "\n")
+              f.write("ARTIFACT_DIGEST=" + digest.split(":", 1)[1] + "\n")
+          print("Artifact id " + str(a["id"]) + " recorded digest " + digest)
+          PY
+          # shellcheck disable=SC1091
+          source promote-out/artifact.env
+          gh api "repos/${REPO}/actions/artifacts/${ARTIFACT_ID}/zip" > promote-out/artifact.zip
+          ACTUAL_ZIP_SHA="$(shasum -a 256 promote-out/artifact.zip | awk '{print $1}')"
+          if [ "$ACTUAL_ZIP_SHA" != "$ARTIFACT_DIGEST" ]; then
+            echo "::error::Downloaded artifact zip SHA-256 $ACTUAL_ZIP_SHA does not match recorded digest $ARTIFACT_DIGEST"
+            exit 1
+          fi
+          echo "Artifact zip SHA-256 matches the recorded digest: $ACTUAL_ZIP_SHA"
+          unzip -q promote-out/artifact.zip -d dist
+          ls -lh dist
+
+      - name: Verify artifact hash and provenance
+        run: |
+          set -euo pipefail
+          IPA="dist/OpenMinisOD-unsigned.ipa"
+          SHA_FILE="${IPA}.sha256"
+          PROV="dist/BUILD-PROVENANCE.md"
+          for f in "$IPA" "$SHA_FILE" "$PROV"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f in the artifact"
+              exit 1
+            fi
+          done
+          IPA_SHA="$(shasum -a 256 "$IPA" | awk '{print $1}')"
+          RECORDED_SHA="$(awk '{print $1}' "$SHA_FILE")"
+          if [ "$IPA_SHA" != "$RECORDED_SHA" ]; then
+            echo "::error::IPA SHA-256 $IPA_SHA does not match its sidecar $RECORDED_SHA"
+            exit 1
+          fi
+          echo "IPA SHA-256 matches its sidecar: $IPA_SHA"
+          python3 - "$PROV" "$RUN_ID" "$EXPECTED_COMMIT" <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          run_id, commit = sys.argv[2], sys.argv[3]
+          run_ok = re.search(r"^- Workflow run id: " + re.escape(run_id) + r"(?: |$)", text, re.M) is not None
+          commit_ok = re.search(r"^- Source commit \(workflow\): " + re.escape(commit) + r"$", text, re.M) is not None
+          print(("PASS" if run_ok else "FAIL") + " provenance run id matches " + run_id)
+          print(("PASS" if commit_ok else "FAIL") + " provenance commit matches " + commit)
+          if not (run_ok and commit_ok):
+              print("::error::Provenance does not match the run and commit")
+              sys.exit(1)
+          PY
+          echo "Provenance matches run $RUN_ID and commit $EXPECTED_COMMIT"
+
+      - name: Validate IPA structure and Info.plist
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, plistlib, re, sys, zipfile
+          ipa = "dist/OpenMinisOD-unsigned.ipa"
+          with zipfile.ZipFile(ipa) as zf:
+              bad = zf.testzip()
+              if bad is not None:
+                  print("::error::IPA zip CRC failure at " + str(bad))
+                  sys.exit(1)
+              names = zf.namelist()
+              unsafe = [n for n in names if n.startswith("/") or ".." in n.split("/") or "\\" in n]
+              if unsafe:
+                  print("::error::IPA has unsafe entries: " + str(unsafe[:5]))
+                  sys.exit(1)
+              tops = sorted({p for n in names for p in [n.split("/")[0]] if p})
+              if tops != ["Payload"]:
+                  print("::error::IPA top level must be only Payload, got " + str(tops))
+                  sys.exit(1)
+              children = sorted(
+                  {
+                      parts[1]
+                      for n in names
+                      for parts in [n.split("/")]
+                      if len(parts) > 1 and parts[0] == "Payload" and parts[1]
+                  }
+              )
+              if children != ["Minis.app"]:
+                  print("::error::Payload must contain only Minis.app, got " + str(children))
+                  sys.exit(1)
+              info_name = "Payload/Minis.app/Info.plist"
+              if info_name not in names:
+                  print("::error::" + info_name + " is missing")
+                  sys.exit(1)
+              pl = plistlib.loads(zf.read(info_name))
+              bundle_id = str(pl.get("CFBundleIdentifier", ""))
+              short_version = str(pl.get("CFBundleShortVersionString", ""))
+              build_number = str(pl.get("CFBundleVersion", ""))
+              executable = str(pl.get("CFBundleExecutable", ""))
+              if bundle_id != "com.openminis.app":
+                  print("::error::Unexpected CFBundleIdentifier " + repr(bundle_id))
+                  sys.exit(1)
+              if not re.fullmatch(r"[0-9]+(\.[0-9]+){0,2}", short_version):
+                  print("::error::Invalid CFBundleShortVersionString " + repr(short_version))
+                  sys.exit(1)
+              if not re.fullmatch(r"[0-9]+(\.[0-9]+){0,2}", build_number):
+                  print("::error::Invalid CFBundleVersion " + repr(build_number))
+                  sys.exit(1)
+              if not executable:
+                  print("::error::CFBundleExecutable is empty")
+                  sys.exit(1)
+              if ("Payload/Minis.app/" + executable) not in names:
+                  print("::error::Executable Payload/Minis.app/" + executable + " is missing")
+                  sys.exit(1)
+              print("bundle id: " + bundle_id)
+              print("short version: " + short_version)
+              print("build number: " + build_number)
+              print("executable: " + executable)
+              run_id = os.environ["RUN_ID"]
+              tag = "v" + short_version + "-openminisod-candidate." + run_id
+              with open("promote-out/tag.env", "w", encoding="utf-8") as f:
+                  f.write("SHORT_VERSION=" + short_version + "\n")
+                  f.write("BUILD_NUMBER=" + build_number + "\n")
+                  f.write("CANDIDATE_TAG=" + tag + "\n")
+              print("Candidate tag: " + tag)
+          PY
+
+      - name: Run the unsigned IPA validator
+        run: |
+          set -euo pipefail
+          python3 scripts/validate_unsigned_ipa.py \
+            --ipa dist/OpenMinisOD-unsigned.ipa \
+            --sha-file promote-out/IPA-VALIDATION.sha256 \
+            --report promote-out/IPA-VALIDATION-REPORT.md \
+            --listing promote-out/IPA-FILE-LISTING.txt \
+            --commit "$EXPECTED_COMMIT" \
+            --trigger "promote run ${RUN_ID}" \
+            --xcode "$(xcodebuild -version | paste -sd ' ' -)" \
+            --sdk "$(xcrun --sdk iphoneos --show-sdk-version)" \
+            --config "Release" \
+            --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
+          cat promote-out/IPA-VALIDATION-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refuse to move an existing tag
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source promote-out/tag.env
+          if gh api "repos/${REPO}/git/ref/tags/${CANDIDATE_TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag ${CANDIDATE_TAG} already exists; refusing to move or replace it"
+            exit 1
+          fi
+          if gh release view "${CANDIDATE_TAG}" >/dev/null 2>&1; then
+            echo "::error::Release ${CANDIDATE_TAG} already exists; refusing to replace it"
+            exit 1
+          fi
+          echo "Tag ${CANDIDATE_TAG} does not exist yet"
+
+      - name: Create immutable pre-release tag and attach assets
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source promote-out/tag.env
+          IPA="dist/OpenMinisOD-unsigned.ipa"
+          PROV="dist/BUILD-PROVENANCE.md"
+          SHA_FILE="dist/OpenMinisOD-unsigned.ipa.sha256"
+          for f in "$IPA" "$PROV" "$SHA_FILE"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing release asset $f"
+              exit 1
+            fi
+          done
+          gh release create "${CANDIDATE_TAG}" \
+            --target "${EXPECTED_COMMIT}" \
+            --prerelease \
+            --title "OpenMinisOD ${SHORT_VERSION} candidate (run ${RUN_ID})" \
+            --notes "Pre-release candidate from workflow run ${RUN_ID} on commit ${EXPECTED_COMMIT}. Bundle id ${EXPECTED_BUNDLE_ID}, short version ${SHORT_VERSION}, build ${BUILD_NUMBER}. The IPA is unsigned and needs owner signing before install."
+          gh release upload "${CANDIDATE_TAG}" "$IPA" "$PROV" "$SHA_FILE"
+          echo "== Release assets =="
+          gh release view "${CANDIDATE_TAG}" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[].name]}'
