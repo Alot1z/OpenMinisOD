@@ -161,6 +161,28 @@ def codesign_class(path):
     return "other", text
 
 
+def zip_segments(name):
+    """Split a zip member name into path segments, dropping empty parts."""
+    return [part for part in name.split("/") if part]
+
+
+def zip_top_level(names):
+    """Return the sorted top-level entries of zip member names."""
+    return sorted({segments[0] for n in names for segments in [zip_segments(n)] if segments})
+
+
+def payload_children(names):
+    """Return the sorted children directly under Payload/ in zip member names."""
+    return sorted(
+        {
+            segments[1]
+            for n in names
+            for segments in [zip_segments(n)]
+            if segments and segments[0] == "Payload" and len(segments) > 1
+        }
+    )
+
+
 def extract_ipa(zf, dest):
     """Extract while preserving symlinks. Returns list of unsafe names."""
     unsafe = []
@@ -259,15 +281,13 @@ class Validator:
                 bad = zf.testzip()
                 self.check("IPA is a valid zip (CRC check)", bad is None, "bad member: " + str(bad) if bad else "ok")
                 names = zf.namelist()
-                top = sorted({n.split("/")[0] for n in names if n})
+                top = zip_top_level(names)
                 self.check("IPA top level contains only Payload", top == ["Payload"], "top level=" + ",".join(top))
-                payload_children = sorted(
-                    {n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 1}
-                )
+                children = payload_children(names)
                 self.check(
                     "Payload contains only Minis.app",
-                    payload_children == ["Minis.app"],
-                    "Payload children=" + ",".join(payload_children),
+                    children == ["Minis.app"],
+                    "Payload children=" + ",".join(children),
                 )
                 junk = [n for n in names if n.startswith("__MACOSX/") or n.endswith(".DS_Store")]
                 self.check("IPA has no macOS metadata files", not junk, str(junk[:5]) if junk else "ok")
