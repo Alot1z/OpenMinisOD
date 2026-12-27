@@ -226,6 +226,14 @@ jobs:
       - name: Run the unsigned IPA validator
         run: |
           set -euo pipefail
+          XCODE_INFO="not available on this runner; Apple tools absent, Mach-O checks use python-fallback (not Xcode provenance)"
+          SDK_INFO="not available on this runner; Apple tools absent, Mach-O checks use python-fallback"
+          if command -v xcodebuild >/dev/null 2>&1; then
+            XCODE_INFO="$(xcodebuild -version | paste -sd ' ' -)"
+          fi
+          if command -v xcrun >/dev/null 2>&1; then
+            SDK_INFO="$(xcrun --sdk iphoneos --show-sdk-version)"
+          fi
           python3 scripts/validate_unsigned_ipa.py \
             --ipa dist/OpenMinisOD-unsigned.ipa \
             --sha-file promote-out/IPA-VALIDATION.sha256 \
@@ -233,10 +241,32 @@ jobs:
             --listing promote-out/IPA-FILE-LISTING.txt \
             --commit "$EXPECTED_COMMIT" \
             --trigger "promote run ${RUN_ID}" \
-            --xcode "$(xcodebuild -version | paste -sd ' ' -)" \
-            --sdk "$(xcrun --sdk iphoneos --show-sdk-version)" \
+            --xcode "$XCODE_INFO" \
+            --sdk "$SDK_INFO" \
             --config "Release" \
             --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
+          python3 - <<'PY'
+          import sys
+          text = open("promote-out/IPA-VALIDATION-REPORT.md", encoding="utf-8").read()
+          required = [
+              "Mach-O architecture slices (lipo)",
+              "Mach-O platform and minimum OS (otool -l)",
+              "Mach-O dylib dependencies (otool -L)",
+              "Code signature state (codesign)",
+          ]
+          rows = {}
+          for line in text.splitlines():
+              if line.startswith("| ") and line.endswith(" |"):
+                  cells = [c.strip() for c in line.strip("|").split("|")]
+                  if len(cells) == 2:
+                      rows[cells[0]] = cells[1]
+          missing = [r for r in required if rows.get(r) not in ("apple-tools", "python-fallback")]
+          if missing:
+              print("::error::Validator did not record an Apple-tool or python-fallback source for: " + ", ".join(missing))
+              sys.exit(1)
+          for r in required:
+              print(r + ": " + rows[r])
+          PY
           cat promote-out/IPA-VALIDATION-REPORT.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record promotion runner identity
