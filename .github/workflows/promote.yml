@@ -26,7 +26,7 @@ jobs:
   promote:
     name: Promote unsigned IPA candidate
     if: github.actor == 'Alot1z'
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: write
@@ -239,6 +239,34 @@ jobs:
             --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
           cat promote-out/IPA-VALIDATION-REPORT.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Record promotion runner identity
+        run: |
+          set -euo pipefail
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "::error::ImageOS and ImageVersion must be set by the runner; refusing to write incomplete runner identity"
+            exit 1
+          fi
+          # shellcheck disable=SC1091
+          source promote-out/tag.env
+          NOTES="promote-out/RELEASE-NOTES.md"
+          {
+            echo "Pre-release candidate from workflow run ${RUN_ID} on commit ${EXPECTED_COMMIT}."
+            echo "Bundle id ${EXPECTED_BUNDLE_ID}, short version ${SHORT_VERSION}, build ${BUILD_NUMBER}."
+            echo "The IPA is unsigned and needs owner signing before install."
+            echo
+            echo "## Promotion runner"
+            echo
+            echo "- Runner OS: ${RUNNER_OS:-unknown}"
+            echo "- Runner image: ImageOS=${ImageOS} ImageVersion=${ImageVersion}"
+            echo "- Runner name: ${RUNNER_NAME:-unknown}"
+            echo "- python3: $(python3 --version 2>&1)"
+            echo "- gh: $(gh --version 2>&1 | head -n 1)"
+            echo "- Promoted run id: ${RUN_ID}"
+            echo "- Expected commit: ${EXPECTED_COMMIT}"
+          } > "$NOTES"
+          cat "$NOTES"
+          cat "$NOTES" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Refuse to move an existing tag
         run: |
           set -euo pipefail
@@ -268,11 +296,15 @@ jobs:
               exit 1
             fi
           done
+          if [ ! -f promote-out/RELEASE-NOTES.md ]; then
+            echo "::error::promote-out/RELEASE-NOTES.md is missing"
+            exit 1
+          fi
           gh release create "${CANDIDATE_TAG}" \
             --target "${EXPECTED_COMMIT}" \
             --prerelease \
             --title "OpenMinisOD ${SHORT_VERSION} candidate (run ${RUN_ID})" \
-            --notes "Pre-release candidate from workflow run ${RUN_ID} on commit ${EXPECTED_COMMIT}. Bundle id ${EXPECTED_BUNDLE_ID}, short version ${SHORT_VERSION}, build ${BUILD_NUMBER}. The IPA is unsigned and needs owner signing before install."
+            --notes-file promote-out/RELEASE-NOTES.md
           gh release upload "${CANDIDATE_TAG}" "$IPA" "$PROV" "$SHA_FILE"
           echo "== Release assets =="
           gh release view "${CANDIDATE_TAG}" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[].name]}'

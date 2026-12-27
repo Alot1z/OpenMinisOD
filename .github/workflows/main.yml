@@ -3,7 +3,8 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
 
-# The build job only reads the repository. The release job publishes.
+# The build job only reads the repository and uploads its workflow artifact.
+# Releases are published only by the manual promote workflow.
 permissions:
   contents: read
 
@@ -693,51 +694,3 @@ jobs:
             dist/build-settings-Minis-Release.txt
           if-no-files-found: error
           retention-days: 30
-
-  publish-release:
-    name: Publish release assets
-    needs: build-ios
-    if: github.actor == 'Alot1z'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Download unsigned IPA and validation artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          gh run download "${GITHUB_RUN_ID}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --name OpenMinisOD-unsigned-ipa \
-            --dir dist
-          ls -lh dist
-
-      - name: Publish release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          IPA="dist/OpenMinisOD-unsigned.ipa"
-          SHA="$IPA.sha256"
-          PROV="dist/BUILD-PROVENANCE.md"
-          for f in "$IPA" "$SHA" "$PROV"; do
-            if [ ! -f "$f" ]; then
-              echo "::error::Missing release asset $f"
-              exit 1
-            fi
-          done
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG exists. Upload assets to it."
-          else
-            echo "Release $RELEASE_TAG not found. Create tag and release."
-            gh release create "$RELEASE_TAG" \
-              --target "$GITHUB_SHA" \
-              --title "OpenMinisOD ${RELEASE_TAG#v} unsigned IPA" \
-              --notes "Unsigned build of the full OpenMinis app from commit ${GITHUB_SHA}. This build includes the keyless On-device provider."
-          fi
-          gh release upload "$RELEASE_TAG" "$IPA" "$SHA" "$PROV" --clobber
-          echo "== Release assets =="
-          gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | "\(.name) \(.url)"'
