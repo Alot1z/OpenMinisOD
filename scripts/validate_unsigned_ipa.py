@@ -12,6 +12,7 @@ are unsigned.
 
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -125,6 +126,24 @@ ARM_SUBTYPE_NAMES = {
 
 class MachOError(Exception):
     """Malformed, truncated or contradictory Mach-O data."""
+
+
+FAIL_CLOSED_MARKERS = (
+    "malformed",
+    "truncated",
+    "contradictory",
+    "not a mach-o",
+    "cannot parse",
+    "parse failed",
+    "error=",
+    "status=unknown",
+    "status=malformed",
+)
+
+
+def is_failed_closed(detail):
+    text = str(detail).lower()
+    return any(marker in text for marker in FAIL_CLOSED_MARKERS)
 
 
 def cpu_arch_name(cputype, cpusubtype):
@@ -566,9 +585,13 @@ class Validator:
         self.tool_usage = []
         self.macho_cache = {}
         self.zip_signature_names = []
+        self.check_tool_sources = []
+        self.binary_records = {}
+        self.macho_evidence = []
 
-    def check(self, name, ok, detail=""):
+    def check(self, name, ok, detail="", tool_source="python"):
         self.checks.append((name, bool(ok), detail))
+        self.check_tool_sources.append((name, tool_source))
         print(("PASS " if ok else "FAIL ") + name + ((" - " + detail) if detail else ""))
 
     def note_tool(self, family, source):
@@ -599,13 +622,19 @@ class Validator:
         self.check(label + ": executable exists", exists, binary_path if not exists else "")
         if not exists:
             return []
+        rel = os.path.relpath(binary_path, self.app_dir) if binary_path.startswith(self.app_dir) else binary_path
+        record = self.binary_records.setdefault(
+            os.path.realpath(binary_path), {"label": label, "path": rel, "sources": {}}
+        )
         if shutil.which("lipo"):
             archs = lipo_archs(binary_path)
-            self.note_tool("Mach-O architecture slices (lipo)", "apple-tools")
+            arch_source = "apple-tools"
+            self.note_tool("Mach-O architecture slices (lipo)", arch_source)
             arch_detail = "archs=" + (",".join(archs) if archs else "unknown")
         else:
             info, err = self.macho_info(binary_path)
-            self.note_tool("Mach-O architecture slices (lipo)", "python-fallback")
+            arch_source = "python-fallback"
+            self.note_tool("Mach-O architecture slices (lipo)", arch_source)
             if err:
                 archs = []
                 arch_detail = "archs=unknown source=python-fallback error=" + err
@@ -616,18 +645,22 @@ class Validator:
                     for s in info["slices"]
                 )
                 arch_detail = "archs=" + ",".join(archs) + " slices=[" + slice_text + "] source=python-fallback"
+        record["sources"]["architecture"] = arch_source
         self.check(
             label + ": architecture",
             bool(archs) and ("arm64" in archs if require_arm64 else True),
             arch_detail,
+            arch_source,
         )
         if shutil.which("otool"):
             platform, minos = macho_platform(binary_path)
-            self.note_tool("Mach-O platform and minimum OS (otool -l)", "apple-tools")
+            platform_source = "apple-tools"
+            self.note_tool("Mach-O platform and minimum OS (otool -l)", platform_source)
             platform_detail = "platform=" + str(platform) + " minos=" + str(minos)
         else:
             info, err = self.macho_info(binary_path)
-            self.note_tool("Mach-O platform and minimum OS (otool -l)", "python-fallback")
+            platform_source = "python-fallback"
+            self.note_tool("Mach-O platform and minimum OS (otool -l)", platform_source)
             if err:
                 platform, minos = None, None
                 platform_detail = "platform=None minos=None source=python-fallback error=" + err
@@ -635,22 +668,27 @@ class Validator:
                 platform, minos = info["platform"], info["minos"]
                 pname = PLATFORM_NAMES.get(platform, "unknown") if platform is not None else "none"
                 platform_detail = "platform=%s (%s) minos=%s source=python-fallback" % (platform, pname, minos)
+        record["sources"]["platform"] = platform_source
         self.check(
             label + ": iOS device platform",
             platform == IOS_PLATFORM,
             platform_detail,
+            platform_source,
         )
         if shutil.which("otool"):
             deps = otool_deps(binary_path)
-            self.note_tool("Mach-O dylib dependencies (otool -L)", "apple-tools")
+            dep_source = "apple-tools"
+            self.note_tool("Mach-O dylib dependencies (otool -L)", dep_source)
             dep_fail_detail = "otool -L failed"
         else:
             info, err = self.macho_info(binary_path)
-            self.note_tool("Mach-O dylib dependencies (otool -L)", "python-fallback")
+            dep_source = "python-fallback"
+            self.note_tool("Mach-O dylib dependencies (otool -L)", dep_source)
             deps = None if err else info["deps"]
             dep_fail_detail = "python-fallback Mach-O parse failed: " + err if err else "unreadable"
+        record["sources"]["dependencies"] = dep_source
         if deps is None:
-            self.check(label + ": dylib dependencies readable", False, dep_fail_detail)
+            self.check(label + ": dylib dependencies readable", False, dep_fail_detail, dep_source)
             return archs
         unresolved = []
         for dep in deps:
@@ -720,6 +758,8 @@ class Validator:
                 not self.dep_failures,
                 f"{self.dep_checked} dependencies checked; failures=" + str(self.dep_failures[:5]) if self.dep_failures else f"{self.dep_checked} dependencies checked",
             )
+            if getattr(self.args, "evidence_json", None):
+                self.macho_evidence = self.collect_macho_evidence()
 
     def read_plist(self, label, path):
         if not os.path.isfile(path):
@@ -934,6 +974,7 @@ class Validator:
             "Main app is unsigned (codesign)",
             status == "unsigned",
             f"status={status} {first}",
+            source,
         )
         self.signing.append(("Minis.app", status, first))
         plugins = os.path.join(app, "PlugIns")
@@ -946,14 +987,17 @@ class Validator:
                     name + " is unsigned (codesign)",
                     status == "unsigned",
                     f"status={status} {first}",
+                    source,
                 )
                 self.signing.append((name, status, first))
         fw_dir = os.path.join(app, "Frameworks")
         signed_fw = []
+        fw_source = "python"
         if os.path.isdir(fw_dir):
             for name in sorted(d for d in os.listdir(fw_dir) if d.endswith(".framework")):
                 bundle = os.path.join(fw_dir, name)
                 status, text, source = self.signing_state(bundle)
+                fw_source = source
                 first = text.splitlines()[0] if text else ""
                 self.signing.append((name, status, first))
                 if status == "signed":
@@ -971,7 +1015,125 @@ class Validator:
             "No framework has an unintended signing identity",
             not signed_fw,
             fw_detail,
+            fw_source,
         )
+
+    def collect_macho_evidence(self):
+        """List every Mach-O file in the app bundle with architecture and platform evidence."""
+        entries = []
+        seen = set()
+        base = self.app_dir
+        for root, dirs, files in os.walk(base):
+            dirs.sort()
+            for fname in sorted(files):
+                full = os.path.join(root, fname)
+                rel = os.path.relpath(full, base)
+                try:
+                    with open(full, "rb") as fh:
+                        prefix = fh.read(4)
+                        if prefix not in MACHO_MAGIC_BYTES:
+                            continue
+                        data = prefix + fh.read()
+                except OSError as e:
+                    seen.add(os.path.realpath(full))
+                    entries.append(
+                        {
+                            "path": rel,
+                            "label": None,
+                            "architectures": [],
+                            "slices": [],
+                            "platform": None,
+                            "platform_name": None,
+                            "minos": None,
+                            "code_signature": None,
+                            "parse_error": str(e),
+                            "sources": {"evidence_scan": "python-fallback"},
+                        }
+                    )
+                    continue
+                seen.add(os.path.realpath(full))
+                record = self.binary_records.get(os.path.realpath(full))
+                sources = dict(record["sources"]) if record else {"evidence_scan": "python-fallback"}
+                label = record["label"] if record else None
+                try:
+                    info = macho_parse_bytes(data)
+                    entries.append(
+                        {
+                            "path": rel,
+                            "label": label,
+                            "architectures": info["archs"],
+                            "slices": [
+                                {
+                                    "arch": s["arch"],
+                                    "cputype": "0x%08x" % s["cputype"],
+                                    "cpusubtype": "0x%08x" % s["cpusubtype"],
+                                    "platform": s["platform"],
+                                    "minos": s["minos"],
+                                }
+                                for s in info["slices"]
+                            ],
+                            "platform": info["platform"],
+                            "platform_name": PLATFORM_NAMES.get(info["platform"], "unknown") if info["platform"] is not None else None,
+                            "minos": info["minos"],
+                            "code_signature": info["code_signature"],
+                            "parse_error": None,
+                            "sources": sources,
+                        }
+                    )
+                except MachOError as e:
+                    entries.append(
+                        {
+                            "path": rel,
+                            "label": label,
+                            "architectures": [],
+                            "slices": [],
+                            "platform": None,
+                            "platform_name": None,
+                            "minos": None,
+                            "code_signature": None,
+                            "parse_error": str(e),
+                            "sources": sources,
+                        }
+                    )
+        for real_path, record in sorted(self.binary_records.items()):
+            if real_path in seen:
+                continue
+            info, err = self.macho_info(record["path"] if os.path.isabs(record["path"]) else os.path.join(base, record["path"]))
+            entries.append(
+                {
+                    "path": record["path"],
+                    "label": record["label"],
+                    "architectures": info["archs"] if info else [],
+                    "slices": [],
+                    "platform": info["platform"] if info else None,
+                    "platform_name": PLATFORM_NAMES.get(info["platform"], "unknown") if info and info["platform"] is not None else None,
+                    "minos": info["minos"] if info else None,
+                    "code_signature": info["code_signature"] if info else None,
+                    "parse_error": err,
+                    "sources": dict(record["sources"]),
+                }
+            )
+        entries.sort(key=lambda e: e["path"])
+        return entries
+
+    def build_evidence(self):
+        counts = {"apple-tools": 0, "python-fallback": 0, "python": 0}
+        for _, source in self.check_tool_sources:
+            counts[source] = counts.get(source, 0) + 1
+        failed = []
+        for name, ok, detail in self.checks:
+            if not ok:
+                failed.append({"name": name, "detail": str(detail), "failed_closed": is_failed_closed(detail)})
+        return {
+            "schema": "openminisod-ipa-evidence/1",
+            "tool_usage": [{"area": family, "tool": source} for family, source in self.tool_usage],
+            "checks_total": len(self.checks),
+            "checks_passed": len(self.checks) - len(failed),
+            "checks_failed": len(failed),
+            "checks_by_tool_source": counts,
+            "failed_checks": failed,
+            "macho_files": self.macho_evidence,
+        }
 
     def write_outputs(self):
         args = self.args
@@ -1142,6 +1304,7 @@ def main():
     ap.add_argument("--config", default="Release")
     ap.add_argument("--expected-deployment-target", default="16.4")
     ap.add_argument("--repo-root", default=".")
+    ap.add_argument("--evidence-json", default=None)
     args = ap.parse_args()
     v = Validator(args)
     try:
@@ -1149,6 +1312,10 @@ def main():
     except Exception as e:  # noqa: BLE001 - always write a report and fail clearly
         v.check("Validator completed without an exception", False, repr(e))
     rc = v.write_outputs()
+    if args.evidence_json:
+        with open(args.evidence_json, "w", encoding="utf-8") as f:
+            json.dump(v.build_evidence(), f, indent=2, sort_keys=True)
+            f.write("\n")
     sys.exit(rc)
 
 

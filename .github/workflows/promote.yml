@@ -11,6 +11,11 @@ on:
         description: Full 40-character commit SHA that the build run must have built
         required: true
         type: string
+      dry_run:
+        description: Run every check and write a dry-run report without creating a tag or release
+        required: false
+        default: false
+        type: boolean
 
 # Manual promotion only. This workflow never builds. It verifies an existing
 # build artifact from one exact run and creates an immutable pre-release tag.
@@ -38,6 +43,7 @@ jobs:
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       EXPECTED_BUNDLE_ID: com.openminis.app
       EXPECTED_DEPLOYMENT_TARGET: "16.4"
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -234,6 +240,7 @@ jobs:
           if command -v xcrun >/dev/null 2>&1; then
             SDK_INFO="$(xcrun --sdk iphoneos --show-sdk-version)"
           fi
+          VALIDATOR_RC=0
           python3 scripts/validate_unsigned_ipa.py \
             --ipa dist/OpenMinisOD-unsigned.ipa \
             --sha-file promote-out/IPA-VALIDATION.sha256 \
@@ -244,8 +251,11 @@ jobs:
             --xcode "$XCODE_INFO" \
             --sdk "$SDK_INFO" \
             --config "Release" \
-            --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET"
-          python3 - <<'PY'
+            --expected-deployment-target "$EXPECTED_DEPLOYMENT_TARGET" \
+            --evidence-json promote-out/validator-evidence.json || VALIDATOR_RC=$?
+          ROW_RC=0
+          if [ -f promote-out/IPA-VALIDATION-REPORT.md ]; then
+            python3 - <<'PY' || ROW_RC=$?
           import sys
           text = open("promote-out/IPA-VALIDATION-REPORT.md", encoding="utf-8").read()
           required = [
@@ -267,7 +277,19 @@ jobs:
           for r in required:
               print(r + ": " + rows[r])
           PY
-          cat promote-out/IPA-VALIDATION-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+            cat promote-out/IPA-VALIDATION-REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            ROW_RC=1
+            echo "::error::Validation report promote-out/IPA-VALIDATION-REPORT.md is missing"
+          fi
+          if [ "$VALIDATOR_RC" -ne 0 ] || [ "$ROW_RC" -ne 0 ]; then
+            echo "1" > promote-out/validator-failed
+            if [ "${DRY_RUN:-false}" = "true" ]; then
+              echo "Dry run: a validator or tool-source check failed; the dry-run report will list it and the job will fail."
+            else
+              exit 1
+            fi
+          fi
 
       - name: Record promotion runner identity
         run: |
@@ -313,6 +335,7 @@ jobs:
           echo "Tag ${CANDIDATE_TAG} does not exist yet"
 
       - name: Create immutable pre-release tag and attach assets
+        if: env.DRY_RUN != 'true'
         run: |
           set -euo pipefail
           # shellcheck disable=SC1091
@@ -338,3 +361,119 @@ jobs:
           gh release upload "${CANDIDATE_TAG}" "$IPA" "$PROV" "$SHA_FILE"
           echo "== Release assets =="
           gh release view "${CANDIDATE_TAG}" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[].name]}'
+
+      - name: Write dry-run report and summary
+        if: env.DRY_RUN == 'true'
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          run_id = os.environ["RUN_ID"]
+          commit = os.environ["EXPECTED_COMMIT"]
+          def read_env(path):
+              values = {}
+              if os.path.isfile(path):
+                  for line in open(path, encoding="utf-8"):
+                      if "=" in line:
+                          k, v = line.strip().split("=", 1)
+                          values[k] = v
+              return values
+          artifact_env = read_env("promote-out/artifact.env")
+          tag_env = read_env("promote-out/tag.env")
+          ipa_sha = subprocess.check_output(
+              ["shasum", "-a", "256", "dist/OpenMinisOD-unsigned.ipa"], text=True
+          ).split()[0]
+          sidecar_sha = open("dist/OpenMinisOD-unsigned.ipa.sha256", encoding="utf-8").read().split()[0]
+          evidence_path = "promote-out/validator-evidence.json"
+          if os.path.isfile(evidence_path):
+              evidence = json.load(open(evidence_path, encoding="utf-8"))
+          else:
+              evidence = {"tool_usage": [], "checks_total": 0, "checks_passed": 0, "checks_failed": 1,
+                          "checks_by_tool_source": {}, "failed_checks": [
+                              {"name": "validator evidence file", "detail": evidence_path + " is missing", "failed_closed": True}
+                          ], "macho_files": []}
+          lines = []
+          lines.append("# Promotion dry-run report")
+          lines.append("")
+          lines.append("- Mode: dry_run=true (no tag and no release were created)")
+          lines.append("- Source run id: `" + run_id + "`")
+          lines.append("- Expected commit: `" + commit + "`")
+          lines.append("- Artifact id: `" + artifact_env.get("ARTIFACT_ID", "") + "`")
+          lines.append("- Artifact sha256 (recorded digest): `" + artifact_env.get("ARTIFACT_DIGEST", "") + "`")
+          lines.append("- IPA sha256: `" + ipa_sha + "`")
+          lines.append("- IPA sha256 matches sidecar: " + ("yes" if ipa_sha == sidecar_sha else "NO"))
+          lines.append("- Candidate tag that would be created: `" + tag_env.get("CANDIDATE_TAG", "") + "` (not created)")
+          lines.append("")
+          counts = evidence.get("checks_by_tool_source", {})
+          lines.append("## Tool sources")
+          lines.append("")
+          lines.append("- Checks using Apple tools: " + str(counts.get("apple-tools", 0)))
+          lines.append("- Checks using the Python fallback: " + str(counts.get("python-fallback", 0)))
+          lines.append("- Checks using Python standard library only: " + str(counts.get("python", 0)))
+          lines.append("")
+          lines.append("| Check area | Tool source |")
+          lines.append("|---|---|")
+          for row in evidence.get("tool_usage", []):
+              lines.append("| " + str(row.get("area", "")) + " | " + str(row.get("tool", "")) + " |")
+          lines.append("")
+          macho = evidence.get("macho_files", [])
+          lines.append("## Mach-O files inspected by the validator (" + str(len(macho)) + ")")
+          lines.append("")
+          lines.append("| File | Label | Architectures | Platform | Minimum OS | LC_CODE_SIGNATURE | Parse error |")
+          lines.append("|---|---|---|---|---|---|---|")
+          for m in macho:
+              platform = str(m.get("platform")) + " (" + str(m.get("platform_name")) + ")" if m.get("platform") is not None else "none"
+              lines.append(
+                  "| `" + str(m.get("path", "")) + "` | " + str(m.get("label") or "-")
+                  + " | " + (",".join(m.get("architectures", [])) or "unknown")
+                  + " | " + platform
+                  + " | " + str(m.get("minos") or "-")
+                  + " | " + (str(m.get("code_signature")) if m.get("code_signature") is not None else "unknown")
+                  + " | " + (str(m.get("parse_error")) if m.get("parse_error") else "none") + " |"
+              )
+          lines.append("")
+          failed = evidence.get("failed_checks", [])
+          failed_closed = [f for f in failed if f.get("failed_closed")]
+          lines.append("## Checks")
+          lines.append("")
+          lines.append("- Checks total: " + str(evidence.get("checks_total", 0)))
+          lines.append("- Checks passed: " + str(evidence.get("checks_passed", 0)))
+          lines.append("- Checks failed: " + str(evidence.get("checks_failed", 0)))
+          lines.append("- Checks that failed closed: " + str(len(failed_closed)))
+          if failed:
+              lines.append("")
+              lines.append("Failed checks:")
+              lines.append("")
+              for f in failed:
+                  lines.append(
+                      "- `" + str(f.get("name")) + "` (failed closed: " + ("yes" if f.get("failed_closed") else "no") + "): " + str(f.get("detail"))[:300]
+                  )
+          else:
+              lines.append("- Failed checks: none")
+          conditions = {
+              "validator exited 0": not os.path.exists("promote-out/validator-failed"),
+              "validation report exists": os.path.isfile("promote-out/IPA-VALIDATION-REPORT.md"),
+              "no failed checks": evidence.get("checks_failed", 1) == 0,
+              "at least one Mach-O file inspected": len(macho) > 0,
+              "no Mach-O parse errors": all(not m.get("parse_error") for m in macho),
+              "IPA sha256 matches sidecar": ipa_sha == sidecar_sha,
+          }
+          lines.append("")
+          lines.append("## Dry-run pass condition")
+          lines.append("")
+          for key, ok in conditions.items():
+              lines.append("- " + key + ": " + ("yes" if ok else "NO"))
+          passed = all(conditions.values())
+          lines.append("")
+          lines.append("- Dry run result: " + ("PASS" if passed else "FAIL"))
+          text = "\n".join(lines) + "\n"
+          report_path = "promote-out/PROMOTION-DRY-RUN-REPORT.md"
+          with open(report_path, "w", encoding="utf-8") as f:
+              f.write(text)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(text)
+          print(text)
+          sys.exit(0 if passed else 1)
+          PY
